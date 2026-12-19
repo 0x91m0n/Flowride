@@ -3,7 +3,8 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!-- Minimalist Flowride flowing ribbon / speed arrow -->
     <path
-        android:fillColor="#C6FF00"
-        android:pathData="M13,2L4,14h7l-1,8 9,-12h-7l1,-8z" />
+        android:fillColor="#FFFFFF"
+        android:pathData="M4,18 C6.5,11.5 11.5,8.5 20,7.5 C16.5,10.2 12.5,11.2 9.2,13.5 C12.2,13.2 15.2,13.8 18,15.2 C13.2,15.6 8.8,16.5 4,18 Z" />
 </vector>

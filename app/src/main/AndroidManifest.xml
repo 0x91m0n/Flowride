@@ -91,7 +91,7 @@
             android:name=".tracking.VoltRideTileService"
             android:exported="true"
             android:icon="@drawable/ic_shortcut_bolt"
-            android:label="VoltTrack"
+            android:label="Flowride"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
@@ -104,7 +104,7 @@
         <service
             android:name=".media.VoltNotificationListenerService"
             android:exported="true"
-            android:label="VoltTrack Music Sync"
+            android:label="Flowride Music Sync"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />

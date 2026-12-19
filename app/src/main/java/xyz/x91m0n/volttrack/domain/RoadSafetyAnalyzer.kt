@@ -1,6 +1,7 @@
 package xyz.x91m0n.volttrack.domain
 
 import xyz.x91m0n.volttrack.domain.model.WeatherSnapshot
+import java.util.Locale
 
 enum class RoadSurfaceLevel(val badge: String, val shortTag: String) {
     BLACK_ICE("ГОЛОЛЁД", "Лёд"),
@@ -14,7 +15,7 @@ data class RoadConditionAssessment(
     val level: RoadSurfaceLevel,
     val title: String,
     val summary: String,
-    val gripScorePercent: Int,
+    val measuredFactors: String,
     val batteryColdWarning: Boolean,
     val tips: List<String>
 )
@@ -52,7 +53,6 @@ object RoadSafetyAnalyzer {
         val level: RoadSurfaceLevel
         val title: String
         val summary: String
-        val grip: Int
         val tips = mutableListOf<String>()
 
         when {
@@ -60,15 +60,13 @@ object RoadSafetyAnalyzer {
                 level = RoadSurfaceLevel.BLACK_ICE
                 title = "Высокий риск гололёда"
                 summary = "Замерзающая влага на асфальте может образовать незаметный чёрный лёд."
-                grip = 25
                 tips += "Избегайте резкого торможения передним тормозом и наклонов в поворотах"
-                tips += "На разметке, люках и плитке сцепление почти нулевое"
+                tips += "На разметке, люках и плитке сцепление минимально"
             }
             temp < -4.0 && (isSnow || precip > 0.05 || humidity >= 85) -> {
                 level = RoadSurfaceLevel.SLIPPERY
                 title = "Скользко / укатанный снег"
                 summary = "Зимнее покрытие: возможны наледь, снежная каша и заносы."
-                grip = 40
                 tips += "Снизьте крейсерскую скорость и держите увеличенную дистанцию"
                 tips += "Тормозите плавно обоими тормозами и рекуперацией"
             }
@@ -76,14 +74,12 @@ object RoadSafetyAnalyzer {
                 level = RoadSurfaceLevel.SLIPPERY
                 title = "Морозное покрытие"
                 summary = "Сухой мороз, но в тени, на мостах и у воды возможны участки наледи."
-                grip = 60
                 tips += "Будьте внимательны на мостах, плитке и в тенистых дворах"
             }
             isRain -> {
                 level = RoadSurfaceLevel.WET
                 title = "Мокрый асфальт"
                 summary = "Увеличенный тормозной путь и риск скольжения на рельсах/разметке."
-                grip = 65
                 tips += "Защитите контроллер и порт зарядки от брызг из-под колёс"
                 tips += "Повороты проходите шире и на пониженной скорости"
             }
@@ -91,30 +87,37 @@ object RoadSafetyAnalyzer {
                 level = RoadSurfaceLevel.HIGH_WIND
                 title = "Сильный ветер"
                 summary = "Порывы до ${gusts.toInt()} км/ч могут сносить на открытых участках."
-                grip = 80
                 tips += "Крепче держите руль на мостах, набережных и выездах из дворов"
             }
             else -> {
                 level = RoadSurfaceLevel.DRY
                 title = "Хорошие условия"
-                summary = "Покрытие предположительно сухое, критических рисков по погоде нет."
-                grip = 95
+                summary = "Покрытие предположительно сухое, погодных рисков не зафиксировано."
                 tips += "Отличная погода для поездки — не забывайте свет и экип"
             }
         }
 
         if (coldBattery) {
-            tips += "Мороз (${temp.toInt()}°C): реальный запас хода батареи может снизиться на 20–40%"
+            tips += "Мороз (${temp.toInt()}°C): запас хода аккумулятора заметно снижается на холоде"
         }
         if ((snapshot.visibilityMeters ?: 10_000.0) < 1000.0) {
             tips += "Низкая видимость — включите фару и габариты"
         }
 
+        val measuredFactors = buildList {
+            add("${temp.toInt()}°C")
+            if (snow > 0.0) add(String.format(Locale.US, "снег %.1f см", snow))
+            else if (precip > 0.0) add(String.format(Locale.US, "осадки %.1f мм", precip))
+            snapshot.humidityPercent?.let { add("влажн. $it%") }
+            snapshot.dewPointC?.let { add(String.format(Locale.US, "роса %.1f°C", it)) }
+            if (gusts >= 25.0) add("порывы ${gusts.toInt()} км/ч")
+        }.joinToString(" · ")
+
         return RoadConditionAssessment(
             level = level,
             title = title,
             summary = summary,
-            gripScorePercent = grip,
+            measuredFactors = measuredFactors,
             batteryColdWarning = coldBattery,
             tips = tips
         )

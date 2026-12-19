@@ -141,7 +141,7 @@ fun YearWrappedOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "VOLTTRACK · ИТОГИ $year",
+                        text = "FLOWRIDE · ИТОГИ $year",
                         style = VoltTypography.labelMicro.copy(
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.8.sp

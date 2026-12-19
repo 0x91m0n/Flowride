@@ -96,6 +96,7 @@ data class ScooterProfileEntity(
     val riderMarkerStyleId: String = "scooter",
     val riderMarkerPulse: Boolean = false,
     val customMarkerPath: String = "",
+    val enableMotionEffects: Boolean = true,
     val minTrackListenSec: Int = 15,
     val hrSensorAddress: String = "",
     val hrSensorName: String = "",

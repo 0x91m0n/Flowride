@@ -116,7 +116,7 @@ class VoltRideTileService : TileService() {
         when (state.status) {
             TrackingStatus.IDLE -> {
                 tile.state = Tile.STATE_INACTIVE
-                tile.label = "VoltTrack"
+                tile.label = "Flowride"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     tile.subtitle = "Старт поездки"
                 }

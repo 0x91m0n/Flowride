@@ -196,7 +196,7 @@ class RideTrackingService : LifecycleService() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_shortcut_bolt)
-            .setContentTitle("VoltTrack · $statusLabel")
+            .setContentTitle("Flowride · $statusLabel")
             .setContentText(contentText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

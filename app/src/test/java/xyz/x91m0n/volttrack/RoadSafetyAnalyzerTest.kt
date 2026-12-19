@@ -25,7 +25,8 @@ class RoadSafetyAnalyzerTest {
         val res = RoadSafetyAnalyzer.analyze(freezingRain)
         assertEquals(RoadSurfaceLevel.BLACK_ICE, res.level)
         assertTrue(res.batteryColdWarning)
-        assertTrue(res.gripScorePercent <= 30)
+        assertTrue(res.measuredFactors.contains("90%"))
+        assertTrue(res.measuredFactors.contains("1.2"))
     }
 
     @Test
@@ -38,7 +39,9 @@ class RoadSafetyAnalyzerTest {
             label = "Снег",
             snowfallCm = 0.5
         )
-        assertEquals(RoadSurfaceLevel.SLIPPERY, RoadSafetyAnalyzer.analyze(snow).level)
+        val snowRes = RoadSafetyAnalyzer.analyze(snow)
+        assertEquals(RoadSurfaceLevel.SLIPPERY, snowRes.level)
+        assertTrue(snowRes.measuredFactors.contains("0.5"))
 
         val dry = WeatherSnapshot(
             tempC = 22.0,
@@ -52,7 +55,7 @@ class RoadSafetyAnalyzerTest {
         val dryRes = RoadSafetyAnalyzer.analyze(dry)
         assertEquals(RoadSurfaceLevel.DRY, dryRes.level)
         assertFalse(dryRes.batteryColdWarning)
-        assertEquals(95, dryRes.gripScorePercent)
+        assertTrue(dryRes.measuredFactors.contains("22°C"))
     }
 
     @Test

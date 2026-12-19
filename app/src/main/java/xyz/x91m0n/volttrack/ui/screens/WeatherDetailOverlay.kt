@@ -193,32 +193,22 @@ fun WeatherDetailOverlay(
                         color = palette.textPrimary
                     )
 
-                    // Grip score bar
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Оценка сцепления", style = VoltTypography.labelMicro, color = palette.textSecondary)
-                        TnumText(
-                            "${assessment.gripScorePercent}%",
-                            VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold),
-                            color = statusColor
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(palette.background)
-                    ) {
+                    // Real measured Open-Meteo factors behind the verdict (no fabricated %!)
+                    if (assessment.measuredFactors.isNotBlank()) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(assessment.gripScorePercent / 100f)
-                                .height(7.dp)
-                                .background(statusColor)
-                        )
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.background.copy(alpha = 0.7f))
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            TnumText(
+                                text = "По данным Open-Meteo: ${assessment.measuredFactors}",
+                                style = VoltTypography.labelMicro,
+                                color = statusColor,
+                                maxLines = 2
+                            )
+                        }
                     }
 
                     assessment.tips.forEach { tip ->

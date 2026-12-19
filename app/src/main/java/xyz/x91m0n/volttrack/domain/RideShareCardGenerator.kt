@@ -63,7 +63,7 @@ object RideShareCardGenerator {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             letterSpacing = 0.14f
         }
-        canvas.drawText("VOLTTRACK", 186f, 82f, brandPaint)
+        canvas.drawText("FLOWRIDE", 186f, 82f, brandPaint)
 
         val datePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#9BA3B4")
@@ -255,7 +255,7 @@ object RideShareCardGenerator {
                 color = Color.parseColor("#4B5563")
                 textSize = 22f
             }
-            canvas.drawText("Записано с VoltTrack", 64f, 1278f, creditPaint)
+            canvas.drawText("Записано с Flowride", 64f, 1278f, creditPaint)
         }
 
         return bitmap
@@ -270,7 +270,7 @@ object RideShareCardGenerator {
     ) {
         val bmp = renderCardBitmap(ride, points, trackPlays, accentColorInt)
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val file = File(dir, "volttrack_card_${ride.id}.png")
+        val file = File(dir, "flowride_card_${ride.id}.png")
         FileOutputStream(file).use { out ->
             bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
         }

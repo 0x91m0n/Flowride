@@ -305,6 +305,9 @@ class MainActivity : ComponentActivity() {
                         riderMarkerPulse = state.profile.riderMarkerPulse,
                         customMarkerPath = state.profile.customMarkerPath,
                         customMarkerNonce = state.customMarkerNonce,
+                        currentSpeedKmh = state.telemetry.currentSpeedKmh,
+                        currentAccelMs2 = state.telemetry.currentAccelMs2,
+                        enableMotionEffects = state.profile.enableMotionEffects,
                         recenterNonce = state.recenterNonce,
                         inspectedSheetBottomPaddingPx = with(density) { 430.dp.roundToPx() },
                         onUserGestureInterruptFollow = viewModel::onUserGestureInterruptFollow,
@@ -454,7 +457,7 @@ class MainActivity : ComponentActivity() {
                                             onImportGpxGuide = { importGpxLauncher.launch(arrayOf("*/*")) },
                                             onClearGpxGuide = viewModel::clearGpxGuide,
                                             onExportBackup = {
-                                                exportBackupLauncher.launch("volttrack_backup_${System.currentTimeMillis()}.json")
+                                                exportBackupLauncher.launch("flowride_backup_${System.currentTimeMillis()}.json")
                                             },
                                             onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
                                             onToggle3dBuildings = viewModel::toggle3dBuildings,
@@ -464,6 +467,7 @@ class MainActivity : ComponentActivity() {
                                             onSelectRiderMarkerStyle = viewModel::setRiderMarkerStyle,
                                             onPickCustomMarkerImage = { customMarkerImageLauncher.launch("image/*") },
                                             onToggleRiderMarkerPulse = viewModel::toggleRiderMarkerPulse,
+                                            onToggleMotionEffects = viewModel::toggleMotionEffects,
                                             onToggleShowBattery = viewModel::toggleShowBatteryMetrics,
                                             onToggleDebugMode = viewModel::toggleDebugMode,
                                             onToggleMockRide = viewModel::toggleMockRide,
@@ -500,6 +504,7 @@ class MainActivity : ComponentActivity() {
                                 dashStyle = state.dashStyle,
                                 maxSpeedKmh = state.profile.dashMaxSpeedKmh,
                                 speedWarningKmh = state.profile.speedWarningKmh,
+                                enableMotionEffects = state.profile.enableMotionEffects,
                                 nowPlaying = state.nowPlaying,
                                 onCycleDashStyle = viewModel::cycleDashStyle,
                                 onMediaPrev = viewModel::mediaPrev,

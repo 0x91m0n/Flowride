@@ -118,6 +118,7 @@ fun SettingsTabContent(
     onSelectRiderMarkerStyle: (RiderMarkerStyle) -> Unit,
     onPickCustomMarkerImage: () -> Unit,
     onToggleRiderMarkerPulse: (Boolean) -> Unit,
+    onToggleMotionEffects: (Boolean) -> Unit,
     onToggleShowBattery: (Boolean) -> Unit,
     onToggleDebugMode: (Boolean) -> Unit,
     onToggleMockRide: () -> Unit,
@@ -318,6 +319,7 @@ fun SettingsTabContent(
                     modifier = Modifier.fillMaxWidth(),
                     minHeight = 40.dp
                 )
+                ToggleRow("Эффекты скорости, фары и стоп-сигнала", profile.enableMotionEffects, onToggleMotionEffects)
                 ToggleRow("Пульсация (мигание) указателя", profile.riderMarkerPulse, onToggleRiderMarkerPulse)
                 Text(
                     text = "Нужные кнопки карты можно закрепить на главном экране через выпадающее меню (иконка под шестерёнкой → 📌).",

@@ -595,6 +595,12 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun toggleMotionEffects(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(enableMotionEffects = enabled) }
+        }
+    }
+
     fun setCustomMarkerPath(path: String) {
         viewModelScope.launch {
             repo.updateProfile {
@@ -1002,7 +1008,7 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val zones = repo.getEnabledPrivacyZones()
             val gpx = RideExporter.buildGpx(ride, pts, zones)
-            RideExporter.shareExportFile(app, "volttrack_ride_${ride.id}.gpx", "application/gpx+xml", gpx)
+            RideExporter.shareExportFile(app, "flowride_ride_${ride.id}.gpx", "application/gpx+xml", gpx)
         }
     }
 
@@ -1012,7 +1018,7 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val zones = repo.getEnabledPrivacyZones()
             val geoJson = RideExporter.buildGeoJson(ride, pts, zones)
-            RideExporter.shareExportFile(app, "volttrack_ride_${ride.id}.geojson", "application/geo+json", geoJson)
+            RideExporter.shareExportFile(app, "flowride_ride_${ride.id}.geojson", "application/geo+json", geoJson)
         }
     }
 

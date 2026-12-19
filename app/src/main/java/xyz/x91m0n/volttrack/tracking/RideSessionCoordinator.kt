@@ -233,7 +233,7 @@ class RideSessionCoordinator(
             }
             val started = runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
             if (started.isFailure) {
-                _events.tryEmit(SessionEvent.ShowToast("Откройте VoltTrack для запуска GPS-сервиса"))
+                _events.tryEmit(SessionEvent.ShowToast("Откройте Flowride для запуска GPS-сервиса"))
             }
         }
         startClockTicker()

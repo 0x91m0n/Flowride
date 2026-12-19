@@ -59,8 +59,10 @@ import org.maplibre.android.style.layers.PropertyFactory.fillOpacity
 import org.maplibre.android.style.layers.PropertyFactory.iconAllowOverlap
 import org.maplibre.android.style.layers.PropertyFactory.iconIgnorePlacement
 import org.maplibre.android.style.layers.PropertyFactory.iconImage
+import org.maplibre.android.style.layers.PropertyFactory.iconOpacity
 import org.maplibre.android.style.layers.PropertyFactory.iconRotate
 import org.maplibre.android.style.layers.PropertyFactory.iconRotationAlignment
+import org.maplibre.android.style.layers.PropertyFactory.iconSize
 import org.maplibre.android.style.layers.PropertyFactory.lineCap
 import org.maplibre.android.style.layers.PropertyFactory.lineColor
 import org.maplibre.android.style.layers.PropertyFactory.lineDasharray
@@ -138,7 +140,10 @@ fun ScooterMapView(
     riderMarkerStyle: RiderMarkerStyle = RiderMarkerStyle.SCOOTER,
     riderMarkerPulse: Boolean = false,
     customMarkerPath: String = "",
-    customMarkerNonce: Int = 0
+    customMarkerNonce: Int = 0,
+    currentSpeedKmh: Float = 0f,
+    currentAccelMs2: Float = 0f,
+    enableMotionEffects: Boolean = true
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -284,7 +289,7 @@ fun ScooterMapView(
             map.getStyle { style ->
                 if (style.isFullyLoaded) {
                     Log.d("VoltMap", "onDidFinishLoadingStyle: ${style.uri}")
-                    setupStyleLayers(style, latestAccentInt, mapStyleOption.isLight)
+                    setupStyleLayers(context, style, latestAccentInt, mapStyleOption.isLight)
                     activeStyle = style
                     styleLoadFailures = 0
                 }
@@ -355,7 +360,7 @@ fun ScooterMapView(
             Log.d("VoltMap", "Loading style: $effectiveStyleUrl (attempt retry=$styleRetryNonce)")
             map.setStyle(Style.Builder().fromUri(effectiveStyleUrl)) { style ->
                 Log.d("VoltMap", "setStyle callback fired: ${style.uri}")
-                setupStyleLayers(style, latestAccentInt, mapStyleOption.isLight)
+                setupStyleLayers(context, style, latestAccentInt, mapStyleOption.isLight)
                 activeStyle = style
                 loadedStyleUrl = effectiveStyleUrl
                 styleLoadFailures = 0
@@ -363,19 +368,20 @@ fun ScooterMapView(
         }
     }
 
-    // Update accent-dependent colors, cone & customizable rider marker avatar
-    LaunchedEffect(activeStyle, accentColorInt, riderMarkerStyle, riderMarkerPulse, customMarkerPath, customMarkerNonce) {
+    // Update accent-dependent colors, 3D vehicle models, headlight beam & brake light
+    LaunchedEffect(activeStyle, accentColorInt, riderMarkerStyle, riderMarkerPulse, customMarkerPath, customMarkerNonce, enableMotionEffects) {
         val style = activeStyle ?: return@LaunchedEffect
         if (!style.isFullyLoaded) return@LaunchedEffect
-        style.addImage(IMAGE_RIDER_CONE, RiderMarkerBitmaps.createHeadingConeBitmap(accentColorInt))
+        style.addImage(IMAGE_RIDER_CONE, RiderMarkerBitmaps.createHeadlightBeamBitmap())
+        style.addImage(IMAGE_RIDER_BRAKE, RiderMarkerBitmaps.createBrakeLightBitmap())
         style.addImage(IMAGE_MUSIC_PIN, RiderMarkerBitmaps.createMusicPinBitmap(accentColorInt))
 
         val avatarBmp = when (riderMarkerStyle) {
-            RiderMarkerStyle.SCOOTER -> RiderMarkerBitmaps.createScooterMarkerBitmap(accentColorInt)
-            RiderMarkerStyle.BIKE -> RiderMarkerBitmaps.createBikeMarkerBitmap(accentColorInt)
-            RiderMarkerStyle.ARROW -> RiderMarkerBitmaps.createArrowMarkerBitmap(accentColorInt)
+            RiderMarkerStyle.SCOOTER,
+            RiderMarkerStyle.BIKE,
+            RiderMarkerStyle.ARROW -> RiderMarkerBitmaps.create3dModelMarkerBitmap(context, riderMarkerStyle)
             RiderMarkerStyle.CUSTOM -> RiderMarkerBitmaps.createCustomPhotoMarkerBitmap(customMarkerPath, accentColorInt)
-                ?: RiderMarkerBitmaps.createScooterMarkerBitmap(accentColorInt)
+                ?: RiderMarkerBitmaps.create3dModelMarkerBitmap(context, RiderMarkerStyle.SCOOTER)
             RiderMarkerStyle.DOT -> null
         }
         if (avatarBmp != null) {
@@ -383,13 +389,24 @@ fun ScooterMapView(
         }
 
         val isDot = riderMarkerStyle == RiderMarkerStyle.DOT
-        val isArrow = riderMarkerStyle == RiderMarkerStyle.ARROW
+        val isCustomPhoto = riderMarkerStyle == RiderMarkerStyle.CUSTOM
+        val vehicleScale = when (riderMarkerStyle) {
+            RiderMarkerStyle.SCOOTER -> 0.56f
+            RiderMarkerStyle.BIKE -> 0.56f
+            RiderMarkerStyle.ARROW -> 0.42f
+            RiderMarkerStyle.CUSTOM -> 0.48f
+            RiderMarkerStyle.DOT -> 0.5f
+        }
         style.getLayerAs<SymbolLayer>(LAYER_RIDER_AVATAR)?.setProperties(
             visibility(if (isDot) Property.NONE else Property.VISIBLE),
-            iconRotate(if (isArrow) Expression.get("bearing") else Expression.literal(0f)),
+            iconSize(vehicleScale),
+            iconRotate(if (isCustomPhoto) Expression.literal(0f) else Expression.get("bearing")),
             iconRotationAlignment(
-                if (isArrow) Property.ICON_ROTATION_ALIGNMENT_MAP else Property.ICON_ROTATION_ALIGNMENT_VIEWPORT
+                if (isCustomPhoto) Property.ICON_ROTATION_ALIGNMENT_VIEWPORT else Property.ICON_ROTATION_ALIGNMENT_MAP
             )
+        )
+        style.getLayerAs<SymbolLayer>(LAYER_RIDER_CONE)?.setProperties(
+            visibility(if (enableMotionEffects) Property.VISIBLE else Property.NONE)
         )
         style.getLayerAs<CircleLayer>(LAYER_RIDER_CORE)?.setProperties(
             circleColor(accentColorInt),
@@ -416,6 +433,22 @@ fun ScooterMapView(
         )
         style.getLayerAs<CircleLayer>(LAYER_SCRUB_OUTER)?.setProperties(
             circleColor(accentColorInt)
+        )
+    }
+
+    // Dynamic headlight intensity with speed & rear crimson brake-light on hard deceleration
+    LaunchedEffect(activeStyle, currentSpeedKmh, currentAccelMs2, enableMotionEffects) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        val beamOpacity = if (!enableMotionEffects) 0f else (0.38f + (currentSpeedKmh / 65f).coerceIn(0f, 1f) * 0.52f)
+        val isBraking = enableMotionEffects && currentAccelMs2 < -0.55f
+        style.getLayerAs<SymbolLayer>(LAYER_RIDER_CONE)?.setProperties(
+            iconOpacity(beamOpacity),
+            visibility(if (enableMotionEffects) Property.VISIBLE else Property.NONE)
+        )
+        style.getLayerAs<SymbolLayer>(LAYER_RIDER_BRAKE)?.setProperties(
+            visibility(if (isBraking) Property.VISIBLE else Property.NONE),
+            iconOpacity(if (isBraking) ((-currentAccelMs2 - 0.35f) / 1.8f).coerceIn(0.45f, 1f) else 0f)
         )
     }
 
@@ -770,7 +803,7 @@ private fun configureMapUiAndListeners(
     }
 }
 
-private fun setupStyleLayers(style: Style, accentColorInt: Int, isLightStyle: Boolean = false) {
+private fun setupStyleLayers(context: Context, style: Style, accentColorInt: Int, isLightStyle: Boolean = false) {
     // 0. 3D Extruded Buildings, road arteries fallback & house numbers (OpenMapTiles)
     if (style.getSource("openmaptiles") != null && style.getLayer(LAYER_3D_BUILDINGS) == null) {
         val buildings3d = FillExtrusionLayer(LAYER_3D_BUILDINGS, "openmaptiles").apply {
@@ -992,9 +1025,10 @@ private fun setupStyleLayers(style: Style, accentColorInt: Int, isLightStyle: Bo
         )
     }
 
-    // 3. Custom rider marker (Scooter / Bike / Arrow / Dot / Custom Photo) + directional cone
-    style.addImage(IMAGE_RIDER_CONE, RiderMarkerBitmaps.createHeadingConeBitmap(accentColorInt))
-    style.addImage(IMAGE_RIDER_AVATAR, RiderMarkerBitmaps.createScooterMarkerBitmap(accentColorInt))
+    // 3. Custom 3D rider marker (Scooter / Bike / Arrow / Dot / Custom Photo) + headlight & brake glow
+    style.addImage(IMAGE_RIDER_CONE, RiderMarkerBitmaps.createHeadlightBeamBitmap())
+    style.addImage(IMAGE_RIDER_BRAKE, RiderMarkerBitmaps.createBrakeLightBitmap())
+    style.addImage(IMAGE_RIDER_AVATAR, RiderMarkerBitmaps.create3dModelMarkerBitmap(context, RiderMarkerStyle.SCOOTER))
     if (style.getSource(SOURCE_RIDER) == null) {
         style.addSource(GeoJsonSource(SOURCE_RIDER))
     }
@@ -1002,10 +1036,25 @@ private fun setupStyleLayers(style: Style, accentColorInt: Int, isLightStyle: Bo
         style.addLayer(
             SymbolLayer(LAYER_RIDER_CONE, SOURCE_RIDER).withProperties(
                 iconImage(IMAGE_RIDER_CONE),
+                iconSize(0.75f),
                 iconRotate(Expression.get("bearing")),
                 iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
                 iconAllowOverlap(true),
-                iconIgnorePlacement(true)
+                iconIgnorePlacement(true),
+                iconOpacity(0.42f)
+            )
+        )
+    }
+    if (style.getLayer(LAYER_RIDER_BRAKE) == null) {
+        style.addLayer(
+            SymbolLayer(LAYER_RIDER_BRAKE, SOURCE_RIDER).withProperties(
+                iconImage(IMAGE_RIDER_BRAKE),
+                iconSize(0.60f),
+                iconRotate(Expression.get("bearing")),
+                iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
+                iconAllowOverlap(true),
+                iconIgnorePlacement(true),
+                visibility(Property.NONE)
             )
         )
     }
@@ -1129,11 +1178,13 @@ private const val LAYER_TRACK_GRADIENT = "volt-track-gradient"
 
 private const val SOURCE_RIDER = "volt-rider-source"
 private const val LAYER_RIDER_CONE = "volt-rider-cone"
+private const val LAYER_RIDER_BRAKE = "volt-rider-brake"
 private const val LAYER_RIDER_PULSE = "volt-rider-pulse"
 private const val LAYER_RIDER_OUTER = "volt-rider-outer"
 private const val LAYER_RIDER_CORE = "volt-rider-core"
 private const val LAYER_RIDER_AVATAR = "volt-rider-avatar"
 private const val IMAGE_RIDER_CONE = "volt-rider-cone-img"
+private const val IMAGE_RIDER_BRAKE = "volt-rider-brake-img"
 private const val IMAGE_RIDER_AVATAR = "volt-rider-avatar-img"
 
 private fun isNetworkOnline(context: Context): Boolean {

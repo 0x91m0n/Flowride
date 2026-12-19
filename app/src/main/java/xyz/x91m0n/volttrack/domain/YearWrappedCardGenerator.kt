@@ -72,7 +72,7 @@ object YearWrappedCardGenerator {
             letterSpacing = 0.16f
             textAlign = Paint.Align.CENTER
         }
-        canvas.drawText("VOLTTRACK · ИТОГИ ГОДА", w / 2f, 162f, badgePaint)
+        canvas.drawText("FLOWRIDE · ИТОГИ ГОДА", w / 2f, 162f, badgePaint)
 
         val yearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
@@ -227,7 +227,7 @@ object YearWrappedCardGenerator {
     ) {
         val bmp = renderWrappedBitmap(year, summary)
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val file = File(dir, "volttrack_wrapped_$year.png")
+        val file = File(dir, "flowride_wrapped_$year.png")
         FileOutputStream(file).use { out ->
             bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
         }

@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
         PrivacyZoneEntity::class,
         RideTrackPlayEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 abstract class VoltTrackDatabase : RoomDatabase() {
@@ -116,6 +116,12 @@ abstract class VoltTrackDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE scooter_profile ADD COLUMN enableMotionEffects INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         @Volatile
         private var INSTANCE: VoltTrackDatabase? = null
 
@@ -126,7 +132,7 @@ abstract class VoltTrackDatabase : RoomDatabase() {
                     VoltTrackDatabase::class.java,
                     "volttrack.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)

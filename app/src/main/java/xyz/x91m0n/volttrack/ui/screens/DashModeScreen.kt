@@ -50,6 +50,7 @@ import xyz.x91m0n.volttrack.domain.model.LiveTelemetryState
 import xyz.x91m0n.volttrack.domain.model.TrackingStatus
 import xyz.x91m0n.volttrack.media.NowPlayingState
 import xyz.x91m0n.volttrack.ui.components.DashStyle
+import xyz.x91m0n.volttrack.ui.components.SpeedEffectsOverlay
 import xyz.x91m0n.volttrack.ui.components.SpeedometerDisplay
 import xyz.x91m0n.volttrack.ui.theme.HoldToStopButton
 import xyz.x91m0n.volttrack.ui.theme.LocalVoltPalette
@@ -70,6 +71,7 @@ fun DashModeScreen(
     dashStyle: DashStyle,
     maxSpeedKmh: Float,
     speedWarningKmh: Float,
+    enableMotionEffects: Boolean,
     nowPlaying: NowPlayingState,
     onCycleDashStyle: () -> Unit,
     onMediaPrev: () -> Unit,
@@ -306,10 +308,21 @@ fun DashModeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(if (isOverSpeed) Color(0xFF1A0505) else Color.Black)
-            .systemBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 14.dp)
-            .offset { pixelShift }
     ) {
+        if (enableMotionEffects) {
+            SpeedEffectsOverlay(
+                speedKmh = telemetry.currentSpeedKmh,
+                accelMs2 = telemetry.currentAccelMs2,
+                accentColor = if (isOverSpeed) palette.danger else palette.accent
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 14.dp)
+                .offset { pixelShift }
+        ) {
         if (isLandscape) {
             Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
                 topBar()
@@ -380,6 +393,7 @@ fun DashModeScreen(
                     controlsRow()
                 }
             }
+        }
         }
     }
 }
