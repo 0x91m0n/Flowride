@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VoltTrack</string>
+    <string name="shortcut_start_short">Старт</string>
+    <string name="shortcut_start_long">Начать поездку</string>
+    <string name="shortcut_stop_short">Стоп</string>
+    <string name="shortcut_stop_long">Остановить поездку</string>
+    <string name="shortcut_dash_short">Приборка</string>
+    <string name="shortcut_dash_long">Открыть режим приборки</string>
+</resources>

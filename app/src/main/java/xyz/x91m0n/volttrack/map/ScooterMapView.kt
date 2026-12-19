@@ -1,0 +1,1118 @@
+package xyz.x91m0n.volttrack.map
+
+import android.animation.ValueAnimator
+import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.Log
+import android.view.animation.LinearInterpolator
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillExtrusionLayer
+import org.maplibre.android.style.layers.FillLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory.circleColor
+import org.maplibre.android.style.layers.PropertyFactory.circleOpacity
+import org.maplibre.android.style.layers.PropertyFactory.circleRadius
+import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
+import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
+import org.maplibre.android.style.layers.PropertyFactory.fillColor
+import org.maplibre.android.style.layers.PropertyFactory.fillExtrusionBase
+import org.maplibre.android.style.layers.PropertyFactory.fillExtrusionColor
+import org.maplibre.android.style.layers.PropertyFactory.fillExtrusionHeight
+import org.maplibre.android.style.layers.PropertyFactory.fillExtrusionOpacity
+import org.maplibre.android.style.layers.PropertyFactory.fillOpacity
+import org.maplibre.android.style.layers.PropertyFactory.iconAllowOverlap
+import org.maplibre.android.style.layers.PropertyFactory.iconIgnorePlacement
+import org.maplibre.android.style.layers.PropertyFactory.iconImage
+import org.maplibre.android.style.layers.PropertyFactory.iconRotate
+import org.maplibre.android.style.layers.PropertyFactory.iconRotationAlignment
+import org.maplibre.android.style.layers.PropertyFactory.lineCap
+import org.maplibre.android.style.layers.PropertyFactory.lineColor
+import org.maplibre.android.style.layers.PropertyFactory.lineDasharray
+import org.maplibre.android.style.layers.PropertyFactory.lineGradient
+import org.maplibre.android.style.layers.PropertyFactory.lineJoin
+import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
+import org.maplibre.android.style.layers.PropertyFactory.lineWidth
+import org.maplibre.android.style.layers.PropertyFactory.rasterOpacity
+import org.maplibre.android.style.layers.PropertyFactory.textAllowOverlap
+import org.maplibre.android.style.layers.PropertyFactory.textColor
+import org.maplibre.android.style.layers.PropertyFactory.textField
+import org.maplibre.android.style.layers.PropertyFactory.textFont
+import org.maplibre.android.style.layers.PropertyFactory.textHaloColor
+import org.maplibre.android.style.layers.PropertyFactory.textHaloWidth
+import org.maplibre.android.style.layers.PropertyFactory.textSize
+import org.maplibre.android.style.layers.PropertyFactory.visibility
+import org.maplibre.android.style.layers.RasterLayer
+import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonOptions
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.sources.RasterSource
+import org.maplibre.android.style.sources.TileSet
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.LineString
+import org.maplibre.geojson.Point
+import org.maplibre.geojson.Polygon
+import xyz.x91m0n.volttrack.domain.model.CameraMode
+import xyz.x91m0n.volttrack.domain.model.LiveTrackPoint
+import xyz.x91m0n.volttrack.ui.theme.LocalAccentColor
+import kotlin.coroutines.resume
+import kotlin.math.cos
+import kotlin.math.sin
+
+data class MapMusicPin(
+    val id: Long,
+    val title: String,
+    val latitude: Double,
+    val longitude: Double
+)
+
+data class MapPrivacyZoneCircle(
+    val id: Long,
+    val name: String,
+    val latitude: Double,
+    val longitude: Double,
+    val radiusMeters: Double
+)
+
+@Composable
+fun ScooterMapView(
+    mapStyleOption: MapStyleOption,
+    cameraMode: CameraMode,
+    riderPosition: LiveTrackPoint?,
+    activeTrackPoints: List<LiveTrackPoint>,
+    inspectedRideId: Long?,
+    inspectedRidePoints: List<LiveTrackPoint>,
+    privacyZones: List<MapPrivacyZoneCircle>,
+    recenterNonce: Int,
+    inspectedSheetBottomPaddingPx: Int,
+    onUserGestureInterruptFollow: () -> Unit,
+    onMapCenterChanged: (Double, Double) -> Unit,
+    modifier: Modifier = Modifier,
+    draftPrivacyZone: MapPrivacyZoneCircle? = null,
+    showHeatmap: Boolean = false,
+    heatmapTracks: List<List<LiveTrackPoint>> = emptyList(),
+    gpxGuidePoints: List<Pair<Double, Double>> = emptyList(),
+    musicPins: List<MapMusicPin> = emptyList(),
+    inspectedFocusPoint: LiveTrackPoint? = null,
+    focusCameraNonce: Int = 0,
+    enable3dBuildings: Boolean = true,
+    showTrafficLayer: Boolean = false,
+    tomtomApiKey: String = "",
+    tilt3dNonce: Int = 0
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val density = LocalDensity.current
+    val accentColorInt = LocalAccentColor.current.toArgb()
+
+    val statusBarTopPx = WindowInsets.statusBars.getTop(density)
+    val navBarBottomPx = WindowInsets.navigationBars.getBottom(density)
+
+    val latestCameraMode by rememberUpdatedState(cameraMode)
+    val latestOnUserGesture by rememberUpdatedState(onUserGestureInterruptFollow)
+    val latestOnCenterChanged by rememberUpdatedState(onMapCenterChanged)
+    val latestAccentInt by rememberUpdatedState(accentColorInt)
+
+    // Ensure MapLibre singleton is initialized before MapView instantiation
+    remember(context) {
+        MapLibre.getInstance(context.applicationContext)
+    }
+
+    val mapView = remember {
+        MapView(context).apply {
+            onCreate(null)
+        }
+    }
+
+    var mapLibreMap by remember { mutableStateOf<MapLibreMap?>(null) }
+    var activeStyle by remember { mutableStateOf<Style?>(null) }
+    var loadedStyleUrl by remember { mutableStateOf<String?>(null) }
+    var styleRetryNonce by remember { mutableIntStateOf(0) }
+    var styleLoadFailures by remember { mutableIntStateOf(0) }
+    var hasCenteredOnRealUser by remember { mutableStateOf(false) }
+    var isDestroyed by remember { mutableStateOf(false) }
+
+    // Animated rider state for smooth interpolation between GPS ticks
+    val riderAnimHolder = remember {
+        object {
+            var currentLat = 57.1522
+            var currentLng = 65.5272
+            var currentBearing = 0f
+            var hasInitialized = false
+            var animator: ValueAnimator? = null
+            var pulseAnimator: ValueAnimator? = null
+            var pulseRadius = 11f
+            var pulseOpacity = 0.45f
+        }
+    }
+
+    // Lifecycle & LowMemory forwarding
+    DisposableEffect(lifecycleOwner, mapView) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (isDestroyed) return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_START -> mapView.onStart()
+                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                Lifecycle.Event.ON_STOP -> mapView.onStop()
+                Lifecycle.Event.ON_DESTROY -> {
+                    isDestroyed = true
+                    riderAnimHolder.animator?.cancel()
+                    riderAnimHolder.pulseAnimator?.cancel()
+                    mapView.onDestroy()
+                }
+                else -> Unit
+            }
+        }
+        val memCallback = object : ComponentCallbacks2 {
+            override fun onConfigurationChanged(newConfig: Configuration) = Unit
+            override fun onLowMemory() {
+                if (!isDestroyed) mapView.onLowMemory()
+            }
+            override fun onTrimMemory(level: Int) {
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && !isDestroyed) {
+                    mapView.onLowMemory()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        context.applicationContext.registerComponentCallbacks(memCallback)
+
+        // Start right away if lifecycle is already RESUMED/STARTED
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            mapView.onStart()
+        }
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            mapView.onResume()
+        }
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            context.applicationContext.unregisterComponentCallbacks(memCallback)
+            if (!isDestroyed) {
+                isDestroyed = true
+                riderAnimHolder.animator?.cancel()
+                riderAnimHolder.pulseAnimator?.cancel()
+                mapView.onPause()
+                mapView.onStop()
+                mapView.onDestroy()
+            }
+        }
+    }
+
+    // Pulse ring animator for rider marker
+    DisposableEffect(mapView) {
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1600L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener { va ->
+                val t = va.animatedFraction
+                riderAnimHolder.pulseRadius = 10f + 16f * t
+                riderAnimHolder.pulseOpacity = 0.50f * (1f - t)
+                val style = activeStyle
+                if (style != null && style.isFullyLoaded) {
+                    style.getLayerAs<CircleLayer>(LAYER_RIDER_PULSE)?.setProperties(
+                        circleRadius(riderAnimHolder.pulseRadius),
+                        circleOpacity(riderAnimHolder.pulseOpacity)
+                    )
+                }
+            }
+            start()
+        }
+        riderAnimHolder.pulseAnimator = anim
+        onDispose {
+            anim.cancel()
+        }
+    }
+
+    // Initial map async setup, style loading & resilient retry/fallback
+    val effectiveStyleUrl = if (styleLoadFailures >= 2 && mapStyleOption != MapStyleOption.OPENFREEMAP_FIORD) {
+        MapStyleOption.OPENFREEMAP_FIORD.styleUrl
+    } else {
+        mapStyleOption.styleUrl
+    }
+
+    DisposableEffect(mapView) {
+        val styleLoadedListener = MapView.OnDidFinishLoadingStyleListener {
+            val map = mapLibreMap ?: return@OnDidFinishLoadingStyleListener
+            map.getStyle { style ->
+                if (style.isFullyLoaded) {
+                    Log.d("VoltMap", "onDidFinishLoadingStyle: ${style.uri}")
+                    setupStyleLayers(style, latestAccentInt, mapStyleOption.isLight)
+                    activeStyle = style
+                    styleLoadFailures = 0
+                }
+            }
+        }
+        val failListener = MapView.OnDidFailLoadingMapListener { errorMsg ->
+            Log.w("VoltMap", "onDidFailLoadingMap ($styleLoadFailures): $errorMsg")
+            if (activeStyle == null && !isDestroyed) {
+                styleLoadFailures += 1
+                styleRetryNonce += 1
+            }
+        }
+        mapView.addOnDidFinishLoadingStyleListener(styleLoadedListener)
+        mapView.addOnDidFailLoadingMapListener(failListener)
+        onDispose {
+            mapView.removeOnDidFinishLoadingStyleListener(styleLoadedListener)
+            mapView.removeOnDidFailLoadingMapListener(failListener)
+        }
+    }
+
+    LaunchedEffect(mapView, effectiveStyleUrl, styleRetryNonce) {
+        val map = mapLibreMap ?: suspendCancellableCoroutineMap(mapView).also { mlMap ->
+            mapLibreMap = mlMap
+            configureMapUiAndListeners(
+                map = mlMap,
+                onGesture = {
+                    if (latestCameraMode != CameraMode.FREE) {
+                        latestOnUserGesture()
+                    }
+                },
+                onCameraIdle = {
+                    val target = mlMap.cameraPosition.target
+                    if (target != null) {
+                        latestOnCenterChanged(target.latitude, target.longitude)
+                    }
+                }
+            )
+            // Initial camera center (automatically jumps to user's actual GPS fix as soon as available)
+            val initialPos = riderPosition
+            if (initialPos != null) {
+                hasCenteredOnRealUser = true
+                mlMap.moveCamera(
+                    CameraUpdateFactory.newCameraPosition(
+                        CameraPosition.Builder()
+                            .target(LatLng(initialPos.latitude, initialPos.longitude))
+                            .zoom(16.2)
+                            .build()
+                    )
+                )
+            } else {
+                mlMap.moveCamera(
+                    CameraUpdateFactory.newCameraPosition(
+                        CameraPosition.Builder()
+                            .target(LatLng(57.1522, 65.5272))
+                            .zoom(14.8)
+                            .build()
+                    )
+                )
+            }
+        }
+
+        if (styleRetryNonce > 0 && activeStyle == null) {
+            delay(1500L)
+        }
+
+        if (loadedStyleUrl != effectiveStyleUrl || activeStyle == null) {
+            activeStyle = null
+            Log.d("VoltMap", "Loading style: $effectiveStyleUrl (attempt retry=$styleRetryNonce)")
+            map.setStyle(Style.Builder().fromUri(effectiveStyleUrl)) { style ->
+                Log.d("VoltMap", "setStyle callback fired: ${style.uri}")
+                setupStyleLayers(style, latestAccentInt, mapStyleOption.isLight)
+                activeStyle = style
+                loadedStyleUrl = effectiveStyleUrl
+                styleLoadFailures = 0
+            }
+        }
+    }
+
+    // Update accent-dependent colors & cone bitmap if accent changes
+    LaunchedEffect(activeStyle, accentColorInt) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        style.addImage(IMAGE_RIDER_CONE, RiderMarkerBitmaps.createHeadingConeBitmap(accentColorInt))
+        style.addImage(IMAGE_MUSIC_PIN, RiderMarkerBitmaps.createMusicPinBitmap(accentColorInt))
+        style.getLayerAs<CircleLayer>(LAYER_RIDER_CORE)?.setProperties(
+            circleColor(accentColorInt)
+        )
+        style.getLayerAs<CircleLayer>(LAYER_RIDER_PULSE)?.setProperties(
+            circleColor(accentColorInt)
+        )
+        style.getLayerAs<FillLayer>(LAYER_PRIVACY_FILL)?.setProperties(
+            fillColor(accentColorInt)
+        )
+        style.getLayerAs<LineLayer>(LAYER_PRIVACY_OUTLINE)?.setProperties(
+            lineColor(accentColorInt)
+        )
+        style.getLayerAs<LineLayer>(LAYER_HEATMAP_GLOW)?.setProperties(
+            lineColor(accentColorInt)
+        )
+        style.getLayerAs<LineLayer>(LAYER_HEATMAP_CORE)?.setProperties(
+            lineColor(accentColorInt)
+        )
+        style.getLayerAs<CircleLayer>(LAYER_SCRUB_OUTER)?.setProperties(
+            circleColor(accentColorInt)
+        )
+    }
+
+    // Toggle 3D extruded buildings visibility
+    LaunchedEffect(activeStyle, enable3dBuildings) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        style.getLayerAs<FillExtrusionLayer>(LAYER_3D_BUILDINGS)?.setProperties(
+            visibility(if (enable3dBuildings) Property.VISIBLE else Property.NONE)
+        )
+    }
+
+    // Animate camera tilt when user toggles 3D pill
+    LaunchedEffect(mapLibreMap, tilt3dNonce) {
+        if (tilt3dNonce <= 0) return@LaunchedEffect
+        val map = mapLibreMap ?: return@LaunchedEffect
+        val current = map.cameraPosition
+        val targetTilt = if (enable3dBuildings) 48.0 else 0.0
+        val targetZoom = if (enable3dBuildings && current.zoom < 15.2) 15.8 else current.zoom
+        map.animateCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder()
+                    .target(current.target)
+                    .zoom(targetZoom)
+                    .bearing(current.bearing)
+                    .tilt(targetTilt)
+                    .build()
+            ),
+            600
+        )
+    }
+
+    // Live TomTom Traffic raster overlay (with key) or OSM major-arteries highlight fallback (no key)
+    LaunchedEffect(activeStyle, showTrafficLayer, tomtomApiKey) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        val arteries = style.getLayerAs<LineLayer>(LAYER_ROAD_ARTERIES)
+
+        if (!showTrafficLayer) {
+            arteries?.setProperties(visibility(Property.NONE))
+            style.getLayerAs<RasterLayer>(LAYER_TRAFFIC_RASTER)?.setProperties(visibility(Property.NONE))
+            return@LaunchedEffect
+        }
+
+        val cleanKey = tomtomApiKey.trim()
+        val isOnline = isNetworkOnline(context)
+        if (cleanKey.isNotEmpty() && isOnline) {
+            arteries?.setProperties(visibility(Property.NONE))
+            val trafficUrl = "https://api.tomtom.com/traffic/map/4/tile/flow/relative0-dark/{z}/{x}/{y}.png?key=$cleanKey&tileSize=256&thickness=6"
+            if (style.getSource(SOURCE_TRAFFIC_RASTER) != null) {
+                if (style.getLayer(LAYER_TRAFFIC_RASTER) != null) {
+                    style.removeLayer(LAYER_TRAFFIC_RASTER)
+                }
+                style.removeSource(SOURCE_TRAFFIC_RASTER)
+            }
+            val tileSet = TileSet("2.1.0", trafficUrl)
+            style.addSource(RasterSource(SOURCE_TRAFFIC_RASTER, tileSet, 256))
+            val trafficLayer = RasterLayer(LAYER_TRAFFIC_RASTER, SOURCE_TRAFFIC_RASTER).withProperties(
+                rasterOpacity(0.88f),
+                visibility(Property.VISIBLE)
+            )
+            if (style.getLayer(LAYER_TRACK_CASING) != null) {
+                style.addLayerBelow(trafficLayer, LAYER_TRACK_CASING)
+            } else {
+                style.addLayer(trafficLayer)
+            }
+        } else {
+            style.getLayerAs<RasterLayer>(LAYER_TRAFFIC_RASTER)?.setProperties(visibility(Property.NONE))
+            arteries?.setProperties(visibility(Property.VISIBLE))
+        }
+    }
+
+    // Personal Heatmap layer
+    LaunchedEffect(activeStyle, showHeatmap, heatmapTracks) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        val source = style.getSourceAs<GeoJsonSource>(SOURCE_HEATMAP) ?: return@LaunchedEffect
+        if (!showHeatmap || heatmapTracks.isEmpty()) {
+            source.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+            return@LaunchedEffect
+        }
+        val features = heatmapTracks.mapNotNull { track ->
+            if (track.size < 2) null
+            else Feature.fromGeometry(LineString.fromLngLats(track.map { Point.fromLngLat(it.longitude, it.latitude) }))
+        }
+        source.setGeoJson(FeatureCollection.fromFeatures(features))
+    }
+
+    // GPX Guide overlay
+    LaunchedEffect(activeStyle, gpxGuidePoints) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        val source = style.getSourceAs<GeoJsonSource>(SOURCE_GPX_GUIDE) ?: return@LaunchedEffect
+        if (gpxGuidePoints.size < 2) {
+            source.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+            return@LaunchedEffect
+        }
+        val coords = gpxGuidePoints.map { (lat, lng) -> Point.fromLngLat(lng, lat) }
+        source.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(coords)))
+    }
+
+    // Music pin markers on inspected ride
+    LaunchedEffect(activeStyle, inspectedRideId, musicPins) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        val source = style.getSourceAs<GeoJsonSource>(SOURCE_MUSIC_PINS) ?: return@LaunchedEffect
+        if (inspectedRideId == null || musicPins.isEmpty()) {
+            source.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+            return@LaunchedEffect
+        }
+        val features = musicPins.map { pin ->
+            Feature.fromGeometry(Point.fromLngLat(pin.longitude, pin.latitude))
+        }
+        source.setGeoJson(FeatureCollection.fromFeatures(features))
+    }
+
+    // Scrubbing / soundtrack focus marker
+    LaunchedEffect(activeStyle, inspectedFocusPoint) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        val source = style.getSourceAs<GeoJsonSource>(SOURCE_SCRUB) ?: return@LaunchedEffect
+        if (inspectedFocusPoint == null) {
+            source.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+        } else {
+            source.setGeoJson(
+                Feature.fromGeometry(Point.fromLngLat(inspectedFocusPoint.longitude, inspectedFocusPoint.latitude))
+            )
+        }
+    }
+
+    // Fly camera to focused point when user taps a track in ride soundtrack
+    LaunchedEffect(mapLibreMap, focusCameraNonce) {
+        if (focusCameraNonce <= 0) return@LaunchedEffect
+        val map = mapLibreMap ?: return@LaunchedEffect
+        val pt = inspectedFocusPoint ?: return@LaunchedEffect
+        val bottomPad = inspectedSheetBottomPaddingPx.coerceAtLeast(with(density) { 280.dp.roundToPx() })
+        map.animateCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder()
+                    .target(LatLng(pt.latitude, pt.longitude))
+                    .zoom(maxOf(map.cameraPosition.zoom, 16.5))
+                    .tilt(0.0)
+                    .padding(0.0, 0.0, 0.0, bottomPad.toDouble())
+                    .build()
+            ),
+            550
+        )
+    }
+
+    // Adjust logo & attribution margins with live insets so nothing overlaps HUD pills
+    LaunchedEffect(mapLibreMap, statusBarTopPx, navBarBottomPx) {
+        val map = mapLibreMap ?: return@LaunchedEffect
+        val padSide = with(density) { 14.dp.roundToPx() }
+        val topMargin = statusBarTopPx + with(density) { 54.dp.roundToPx() }
+        map.uiSettings.isCompassEnabled = false
+        map.uiSettings.isLogoEnabled = true
+        map.uiSettings.isAttributionEnabled = true
+        map.uiSettings.setLogoMargins(padSide, topMargin, padSide, padSide)
+        map.uiSettings.setAttributionMargins(padSide + with(density) { 92.dp.roundToPx() }, topMargin, padSide, padSide)
+    }
+
+    // Render privacy zones on map (+ live draft circle while picking a new zone)
+    LaunchedEffect(activeStyle, privacyZones, draftPrivacyZone) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        val source = style.getSourceAs<GeoJsonSource>(SOURCE_PRIVACY_ZONES) ?: return@LaunchedEffect
+        val allZones = if (draftPrivacyZone != null) privacyZones + draftPrivacyZone else privacyZones
+        val features = allZones.map { zone ->
+            Feature.fromGeometry(buildCirclePolygon(zone.latitude, zone.longitude, zone.radiusMeters))
+        }
+        source.setGeoJson(FeatureCollection.fromFeatures(features))
+    }
+
+    // Render track (either inspected historical ride or active live track)
+    val pointsToDraw = if (inspectedRideId != null) inspectedRidePoints else activeTrackPoints
+    LaunchedEffect(activeStyle, pointsToDraw) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        val source = style.getSourceAs<GeoJsonSource>(SOURCE_TRACK) ?: return@LaunchedEffect
+        val gradientLayer = style.getLayerAs<LineLayer>(LAYER_TRACK_GRADIENT)
+
+        if (pointsToDraw.size < 2) {
+            source.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+            return@LaunchedEffect
+        }
+
+        val lineCoords = pointsToDraw.map { Point.fromLngLat(it.longitude, it.latitude) }
+        val feature = Feature.fromGeometry(LineString.fromLngLats(lineCoords))
+        source.setGeoJson(feature)
+
+        val gradientExpr = SpeedGradientBuilder.buildExpression(pointsToDraw)
+        gradientLayer?.setProperties(lineGradient(gradientExpr))
+    }
+
+    // Smoothly animate rider marker & handle FOLLOW / COURSE_UP camera
+    LaunchedEffect(activeStyle, mapLibreMap, riderPosition, cameraMode, recenterNonce, inspectedRideId) {
+        val map = mapLibreMap ?: return@LaunchedEffect
+        val style = activeStyle
+
+        if (riderPosition != null && inspectedRideId == null) {
+            val targetLat = riderPosition.latitude
+            val targetLng = riderPosition.longitude
+            val targetBearing = riderPosition.bearingDeg
+
+            if (!riderAnimHolder.hasInitialized) {
+                riderAnimHolder.currentLat = targetLat
+                riderAnimHolder.currentLng = targetLng
+                riderAnimHolder.currentBearing = targetBearing
+                riderAnimHolder.hasInitialized = true
+                if (style != null && style.isFullyLoaded) {
+                    updateRiderSource(style, targetLat, targetLng, targetBearing)
+                }
+            } else {
+                val startLat = riderAnimHolder.currentLat
+                val startLng = riderAnimHolder.currentLng
+                val startBearing = riderAnimHolder.currentBearing
+                val deltaBearing = shortestAngleDiff(startBearing, targetBearing)
+
+                riderAnimHolder.animator?.cancel()
+                riderAnimHolder.animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 420L
+                    interpolator = LinearInterpolator()
+                    addUpdateListener { va ->
+                        val f = va.animatedFraction
+                        val lat = startLat + (targetLat - startLat) * f
+                        val lng = startLng + (targetLng - startLng) * f
+                        val brg = ((startBearing + deltaBearing * f) + 360f) % 360f
+                        riderAnimHolder.currentLat = lat
+                        riderAnimHolder.currentLng = lng
+                        riderAnimHolder.currentBearing = brg
+                        val s = activeStyle
+                        if (s != null && s.isFullyLoaded) {
+                            updateRiderSource(s, lat, lng, brg)
+                        }
+                    }
+                    start()
+                }
+            }
+
+            if (!hasCenteredOnRealUser) {
+                hasCenteredOnRealUser = true
+                applyCameraForMode(
+                    map = map,
+                    mapView = mapView,
+                    mode = if (cameraMode == CameraMode.FREE) CameraMode.FOLLOW else cameraMode,
+                    lat = targetLat,
+                    lng = targetLng,
+                    bearing = targetBearing,
+                    animateMs = 600
+                )
+            } else if (cameraMode == CameraMode.FOLLOW || cameraMode == CameraMode.COURSE_UP) {
+                applyCameraForMode(
+                    map = map,
+                    mapView = mapView,
+                    mode = cameraMode,
+                    lat = targetLat,
+                    lng = targetLng,
+                    bearing = targetBearing,
+                    animateMs = 450
+                )
+            }
+        }
+    }
+
+    // Explicit recenter trigger
+    LaunchedEffect(recenterNonce) {
+        if (recenterNonce <= 0) return@LaunchedEffect
+        val map = mapLibreMap ?: return@LaunchedEffect
+        val pos = riderPosition ?: return@LaunchedEffect
+        if (inspectedRideId != null) return@LaunchedEffect
+        val targetMode = if (cameraMode == CameraMode.FREE) CameraMode.FOLLOW else cameraMode
+        applyCameraForMode(
+            map = map,
+            mapView = mapView,
+            mode = targetMode,
+            lat = pos.latitude,
+            lng = pos.longitude,
+            bearing = pos.bearingDeg,
+            animateMs = 550
+        )
+    }
+
+    // Fit LatLngBounds when inspecting a saved ride in History (with bottom padding for sheet!)
+    LaunchedEffect(mapLibreMap, inspectedRideId, inspectedRidePoints, inspectedSheetBottomPaddingPx) {
+        val map = mapLibreMap ?: return@LaunchedEffect
+        if (inspectedRideId == null || inspectedRidePoints.isEmpty()) return@LaunchedEffect
+
+        val sidePad = with(density) { 48.dp.roundToPx() }
+        val topPad = statusBarTopPx + with(density) { 76.dp.roundToPx() }
+        val bottomPad = inspectedSheetBottomPaddingPx.coerceAtLeast(with(density) { 280.dp.roundToPx() })
+
+        if (inspectedRidePoints.size == 1) {
+            val pt = inspectedRidePoints.first()
+            map.animateCamera(
+                CameraUpdateFactory.newCameraPosition(
+                    CameraPosition.Builder()
+                        .target(LatLng(pt.latitude, pt.longitude))
+                        .zoom(16.0)
+                        .tilt(0.0)
+                        .bearing(0.0)
+                        .padding(0.0, 0.0, 0.0, bottomPad.toDouble())
+                        .build()
+                ),
+                600
+            )
+            return@LaunchedEffect
+        }
+
+        val builder = LatLngBounds.Builder()
+        inspectedRidePoints.forEach { builder.include(LatLng(it.latitude, it.longitude)) }
+        val bounds = builder.build()
+        map.animateCamera(
+            CameraUpdateFactory.newLatLngBounds(bounds, sidePad, topPad, sidePad, bottomPad),
+            700
+        )
+    }
+
+    AndroidView(
+        factory = { mapView },
+        modifier = modifier
+    )
+}
+
+private suspend fun suspendCancellableCoroutineMap(mapView: MapView): MapLibreMap =
+    kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        mapView.getMapAsync { map ->
+            if (cont.isActive) {
+                cont.resume(map)
+            }
+        }
+    }
+
+private fun configureMapUiAndListeners(
+    map: MapLibreMap,
+    onGesture: () -> Unit,
+    onCameraIdle: () -> Unit
+) {
+    map.uiSettings.apply {
+        isCompassEnabled = false
+        isTiltGesturesEnabled = true
+        isRotateGesturesEnabled = true
+        isScrollGesturesEnabled = true
+        isZoomGesturesEnabled = true
+    }
+    map.addOnCameraMoveStartedListener { reason ->
+        if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+            onGesture()
+        }
+    }
+    map.addOnCameraIdleListener {
+        onCameraIdle()
+    }
+}
+
+private fun setupStyleLayers(style: Style, accentColorInt: Int, isLightStyle: Boolean = false) {
+    // 0. 3D Extruded Buildings, road arteries fallback & house numbers (OpenMapTiles)
+    if (style.getSource("openmaptiles") != null && style.getLayer(LAYER_3D_BUILDINGS) == null) {
+        val buildings3d = FillExtrusionLayer(LAYER_3D_BUILDINGS, "openmaptiles").apply {
+            sourceLayer = "building"
+            minZoom = 14.0f
+            setProperties(
+                fillExtrusionColor(if (isLightStyle) "#CBD5E1" else "#1F2A3D"),
+                fillExtrusionHeight(
+                    Expression.coalesce(Expression.get("render_height"), Expression.literal(10.0))
+                ),
+                fillExtrusionBase(
+                    Expression.coalesce(Expression.get("render_min_height"), Expression.literal(0.0))
+                ),
+                fillExtrusionOpacity(0.82f)
+            )
+        }
+        style.addLayer(buildings3d)
+    }
+
+    if (style.getSource("openmaptiles") != null && style.getLayer(LAYER_ROAD_ARTERIES) == null) {
+        val arteries = LineLayer(LAYER_ROAD_ARTERIES, "openmaptiles").apply {
+            sourceLayer = "transportation"
+            minZoom = 11.0f
+            setFilter(
+                Expression.any(
+                    Expression.eq(Expression.get("class"), Expression.literal("motorway")),
+                    Expression.eq(Expression.get("class"), Expression.literal("trunk")),
+                    Expression.eq(Expression.get("class"), Expression.literal("primary")),
+                    Expression.eq(Expression.get("class"), Expression.literal("secondary"))
+                )
+            )
+            setProperties(
+                lineColor(
+                    Expression.match(
+                        Expression.get("class"),
+                        Expression.color(Color.parseColor("#EF4444")),
+                        Expression.stop("motorway", Expression.color(Color.parseColor("#EF4444"))),
+                        Expression.stop("trunk", Expression.color(Color.parseColor("#F97316"))),
+                        Expression.stop("primary", Expression.color(Color.parseColor("#F59E0B"))),
+                        Expression.stop("secondary", Expression.color(Color.parseColor("#22C55E")))
+                    )
+                ),
+                lineWidth(
+                    Expression.interpolate(
+                        Expression.linear(),
+                        Expression.zoom(),
+                        Expression.stop(11, 2.0f),
+                        Expression.stop(15, 4.5f),
+                        Expression.stop(18, 7.0f)
+                    )
+                ),
+                lineOpacity(0.55f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND),
+                visibility(Property.NONE)
+            )
+        }
+        style.addLayer(arteries)
+    }
+
+    // House numbers overlay for OpenMapTiles-based styles (OpenFreeMap Dark / Liberty / Fiord)
+    if (style.getSource("openmaptiles") != null && style.getLayer(LAYER_HOUSENUMBERS) == null) {
+        val houseLayer = SymbolLayer(LAYER_HOUSENUMBERS, "openmaptiles").apply {
+            sourceLayer = "housenumber"
+            minZoom = 15.2f
+            setProperties(
+                textField(Expression.get("housenumber")),
+                textFont(arrayOf("Noto Sans Regular")),
+                textSize(10.5f),
+                textColor(if (isLightStyle) "#44444C" else "#B4B4BE"),
+                textHaloColor(if (isLightStyle) "#FFFFFF" else "#050508"),
+                textHaloWidth(1.2f),
+                textAllowOverlap(false)
+            )
+        }
+        style.addLayer(houseLayer)
+    }
+
+    // 1. Privacy zones layer (below track)
+    if (style.getSource(SOURCE_PRIVACY_ZONES) == null) {
+        style.addSource(GeoJsonSource(SOURCE_PRIVACY_ZONES))
+    }
+    if (style.getLayer(LAYER_PRIVACY_FILL) == null) {
+        style.addLayer(
+            FillLayer(LAYER_PRIVACY_FILL, SOURCE_PRIVACY_ZONES).withProperties(
+                fillColor(accentColorInt),
+                fillOpacity(0.10f)
+            )
+        )
+    }
+    if (style.getLayer(LAYER_PRIVACY_OUTLINE) == null) {
+        style.addLayer(
+            LineLayer(LAYER_PRIVACY_OUTLINE, SOURCE_PRIVACY_ZONES).withProperties(
+                lineColor(accentColorInt),
+                lineOpacity(0.45f),
+                lineWidth(1.5f)
+            )
+        )
+    }
+
+    // 1b. Personal heatmap (below active track)
+    if (style.getSource(SOURCE_HEATMAP) == null) {
+        style.addSource(GeoJsonSource(SOURCE_HEATMAP))
+    }
+    if (style.getLayer(LAYER_HEATMAP_GLOW) == null) {
+        style.addLayer(
+            LineLayer(LAYER_HEATMAP_GLOW, SOURCE_HEATMAP).withProperties(
+                lineWidth(9f),
+                lineColor(accentColorInt),
+                lineOpacity(0.14f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+    if (style.getLayer(LAYER_HEATMAP_CORE) == null) {
+        style.addLayer(
+            LineLayer(LAYER_HEATMAP_CORE, SOURCE_HEATMAP).withProperties(
+                lineWidth(2.6f),
+                lineColor(accentColorInt),
+                lineOpacity(0.55f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+
+    // 1c. GPX Guide dashed polyline
+    if (style.getSource(SOURCE_GPX_GUIDE) == null) {
+        style.addSource(GeoJsonSource(SOURCE_GPX_GUIDE))
+    }
+    if (style.getLayer(LAYER_GPX_GUIDE) == null) {
+        style.addLayer(
+            LineLayer(LAYER_GPX_GUIDE, SOURCE_GPX_GUIDE).withProperties(
+                lineWidth(3.5f),
+                lineColor(Color.parseColor("#38BDF8")),
+                lineOpacity(0.85f),
+                lineDasharray(arrayOf(2.0f, 2.0f)),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+
+    // 2. Two-layer route track (MUST use withLineMetrics(true) for lineGradient)
+    if (style.getSource(SOURCE_TRACK) == null) {
+        style.addSource(
+            GeoJsonSource(
+                SOURCE_TRACK,
+                GeoJsonOptions().withLineMetrics(true)
+            )
+        )
+    }
+    if (style.getLayer(LAYER_TRACK_CASING) == null) {
+        style.addLayer(
+            LineLayer(LAYER_TRACK_CASING, SOURCE_TRACK).withProperties(
+                lineWidth(10.5f),
+                lineColor(Color.parseColor("#050508")),
+                lineOpacity(0.85f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+    if (style.getLayer(LAYER_TRACK_GRADIENT) == null) {
+        style.addLayer(
+            LineLayer(LAYER_TRACK_GRADIENT, SOURCE_TRACK).withProperties(
+                lineWidth(5.5f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND),
+                lineGradient(
+                    Expression.interpolate(
+                        Expression.linear(),
+                        Expression.lineProgress(),
+                        Expression.stop(0.0, Expression.color(Color.parseColor("#00E5FF"))),
+                        Expression.stop(1.0, Expression.color(Color.parseColor("#C6FF00")))
+                    )
+                )
+            )
+        )
+    }
+
+    // 2b. Music pins on inspected route
+    style.addImage(IMAGE_MUSIC_PIN, RiderMarkerBitmaps.createMusicPinBitmap(accentColorInt))
+    if (style.getSource(SOURCE_MUSIC_PINS) == null) {
+        style.addSource(GeoJsonSource(SOURCE_MUSIC_PINS))
+    }
+    if (style.getLayer(LAYER_MUSIC_PINS) == null) {
+        style.addLayer(
+            SymbolLayer(LAYER_MUSIC_PINS, SOURCE_MUSIC_PINS).withProperties(
+                iconImage(IMAGE_MUSIC_PIN),
+                iconAllowOverlap(true),
+                iconIgnorePlacement(true)
+            )
+        )
+    }
+
+    // 2c. Chart scrub / soundtrack focus marker
+    if (style.getSource(SOURCE_SCRUB) == null) {
+        style.addSource(GeoJsonSource(SOURCE_SCRUB))
+    }
+    if (style.getLayer(LAYER_SCRUB_OUTER) == null) {
+        style.addLayer(
+            CircleLayer(LAYER_SCRUB_OUTER, SOURCE_SCRUB).withProperties(
+                circleRadius(13f),
+                circleColor(accentColorInt),
+                circleOpacity(0.35f)
+            )
+        )
+    }
+    if (style.getLayer(LAYER_SCRUB_CORE) == null) {
+        style.addLayer(
+            CircleLayer(LAYER_SCRUB_CORE, SOURCE_SCRUB).withProperties(
+                circleRadius(6.5f),
+                circleColor(Color.WHITE),
+                circleStrokeColor(Color.parseColor("#050508")),
+                circleStrokeWidth(2f)
+            )
+        )
+    }
+
+    // 3. Custom pulsing rider marker + directional cone (no default pins)
+    style.addImage(IMAGE_RIDER_CONE, RiderMarkerBitmaps.createHeadingConeBitmap(accentColorInt))
+    if (style.getSource(SOURCE_RIDER) == null) {
+        style.addSource(GeoJsonSource(SOURCE_RIDER))
+    }
+    if (style.getLayer(LAYER_RIDER_CONE) == null) {
+        style.addLayer(
+            SymbolLayer(LAYER_RIDER_CONE, SOURCE_RIDER).withProperties(
+                iconImage(IMAGE_RIDER_CONE),
+                iconRotate(Expression.get("bearing")),
+                iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
+                iconAllowOverlap(true),
+                iconIgnorePlacement(true)
+            )
+        )
+    }
+    if (style.getLayer(LAYER_RIDER_PULSE) == null) {
+        style.addLayer(
+            CircleLayer(LAYER_RIDER_PULSE, SOURCE_RIDER).withProperties(
+                circleRadius(14f),
+                circleColor(accentColorInt),
+                circleOpacity(0.35f)
+            )
+        )
+    }
+    if (style.getLayer(LAYER_RIDER_OUTER) == null) {
+        style.addLayer(
+            CircleLayer(LAYER_RIDER_OUTER, SOURCE_RIDER).withProperties(
+                circleRadius(9f),
+                circleColor(Color.parseColor("#000000")),
+                circleStrokeColor(Color.parseColor("#F4F4F5")),
+                circleStrokeWidth(2f)
+            )
+        )
+    }
+    if (style.getLayer(LAYER_RIDER_CORE) == null) {
+        style.addLayer(
+            CircleLayer(LAYER_RIDER_CORE, SOURCE_RIDER).withProperties(
+                circleRadius(5.5f),
+                circleColor(accentColorInt)
+            )
+        )
+    }
+}
+
+private fun updateRiderSource(style: Style, lat: Double, lng: Double, bearing: Float) {
+    val source = style.getSourceAs<GeoJsonSource>(SOURCE_RIDER) ?: return
+    val feature = Feature.fromGeometry(Point.fromLngLat(lng, lat)).apply {
+        addNumberProperty("bearing", bearing)
+    }
+    source.setGeoJson(feature)
+}
+
+private fun applyCameraForMode(
+    map: MapLibreMap,
+    mapView: MapView,
+    mode: CameraMode,
+    lat: Double,
+    lng: Double,
+    bearing: Float,
+    animateMs: Int
+) {
+    val currentZoom = map.cameraPosition.zoom
+    val viewHeight = mapView.height.toDouble().coerceAtLeast(800.0)
+    val builder = CameraPosition.Builder()
+        .target(LatLng(lat, lng))
+
+    when (mode) {
+        CameraMode.FOLLOW -> {
+            builder
+                .bearing(0.0)
+                .tilt(0.0)
+                .zoom(if (currentZoom < 15.0) 16.5 else currentZoom)
+                .padding(0.0, 0.0, 0.0, viewHeight * 0.14)
+        }
+        CameraMode.COURSE_UP -> {
+            builder
+                .bearing(bearing.toDouble())
+                .tilt(44.0)
+                .zoom(if (currentZoom < 16.2) 17.4 else currentZoom)
+                // Push target into lower third for better road-ahead visibility
+                .padding(0.0, viewHeight * 0.34, 0.0, viewHeight * 0.12)
+        }
+        CameraMode.FREE -> return
+    }
+
+    map.easeCamera(CameraUpdateFactory.newCameraPosition(builder.build()), animateMs)
+}
+
+private fun shortestAngleDiff(fromDeg: Float, toDeg: Float): Float {
+    var diff = (toDeg - fromDeg) % 360f
+    if (diff > 180f) diff -= 360f
+    if (diff < -180f) diff += 360f
+    return diff
+}
+
+private fun buildCirclePolygon(lat: Double, lng: Double, radiusMeters: Double, steps: Int = 40): Polygon {
+    val earthRadius = 6371000.0
+    val latRad = Math.toRadians(lat)
+    val lngRad = Math.toRadians(lng)
+    val angDist = radiusMeters / earthRadius
+    val ring = ArrayList<Point>(steps + 1)
+    for (i in 0..steps) {
+        val theta = 2.0 * Math.PI * (i % steps) / steps
+        val pLat = Math.asin(
+            sin(latRad) * cos(angDist) + cos(latRad) * sin(angDist) * cos(theta)
+        )
+        val pLng = lngRad + Math.atan2(
+            sin(theta) * sin(angDist) * cos(latRad),
+            cos(angDist) - sin(latRad) * sin(pLat)
+        )
+        ring.add(Point.fromLngLat(Math.toDegrees(pLng), Math.toDegrees(pLat)))
+    }
+    return Polygon.fromLngLats(listOf(ring))
+}
+
+private const val SOURCE_TRACK = "volt-track-source"
+private const val LAYER_TRACK_CASING = "volt-track-casing"
+private const val LAYER_TRACK_GRADIENT = "volt-track-gradient"
+
+private const val SOURCE_RIDER = "volt-rider-source"
+private const val LAYER_RIDER_CONE = "volt-rider-cone"
+private const val LAYER_RIDER_PULSE = "volt-rider-pulse"
+private const val LAYER_RIDER_OUTER = "volt-rider-outer"
+private const val LAYER_RIDER_CORE = "volt-rider-core"
+private const val IMAGE_RIDER_CONE = "volt-rider-cone-img"
+
+private fun isNetworkOnline(context: Context): Boolean {
+    return runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val net = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(net) ?: return@runCatching false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(false)
+}
+
+private const val LAYER_HOUSENUMBERS = "volt-housenumbers"
+private const val LAYER_3D_BUILDINGS = "volt-3d-buildings"
+private const val LAYER_ROAD_ARTERIES = "volt-road-arteries"
+private const val SOURCE_TRAFFIC_RASTER = "volt-traffic-raster-src"
+private const val LAYER_TRAFFIC_RASTER = "volt-traffic-raster-layer"
+
+private const val SOURCE_PRIVACY_ZONES = "volt-privacy-source"
+private const val LAYER_PRIVACY_FILL = "volt-privacy-fill"
+private const val LAYER_PRIVACY_OUTLINE = "volt-privacy-outline"
+
+private const val SOURCE_HEATMAP = "volt-heatmap-source"
+private const val LAYER_HEATMAP_GLOW = "volt-heatmap-glow"
+private const val LAYER_HEATMAP_CORE = "volt-heatmap-core"
+
+private const val SOURCE_GPX_GUIDE = "volt-gpx-guide-source"
+private const val LAYER_GPX_GUIDE = "volt-gpx-guide"
+
+private const val SOURCE_MUSIC_PINS = "volt-music-pins-source"
+private const val LAYER_MUSIC_PINS = "volt-music-pins"
+private const val IMAGE_MUSIC_PIN = "volt-music-pin-img"
+
+private const val SOURCE_SCRUB = "volt-scrub-source"
+private const val LAYER_SCRUB_OUTER = "volt-scrub-outer"
+private const val LAYER_SCRUB_CORE = "volt-scrub-core"

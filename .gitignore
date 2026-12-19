@@ -1,0 +1,29 @@
+# Gradle / Build
+.gradle/
+build/
+**/build/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Keystores & secrets
+*.jks
+*.keystore
+signing.properties
+
+# Logs & temporary captures
+*.log
+captures/
+scratch/
