@@ -134,7 +134,11 @@ fun ScooterMapView(
     enable3dBuildings: Boolean = true,
     showTrafficLayer: Boolean = false,
     tomtomApiKey: String = "",
-    tilt3dNonce: Int = 0
+    tilt3dNonce: Int = 0,
+    riderMarkerStyle: RiderMarkerStyle = RiderMarkerStyle.SCOOTER,
+    riderMarkerPulse: Boolean = false,
+    customMarkerPath: String = "",
+    customMarkerNonce: Int = 0
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -236,8 +240,13 @@ fun ScooterMapView(
         }
     }
 
-    // Pulse ring animator for rider marker
-    DisposableEffect(mapView) {
+    // Pulse ring animator for rider marker (OFF by default — no annoying blinking!)
+    DisposableEffect(mapView, riderMarkerPulse) {
+        if (!riderMarkerPulse) {
+            riderAnimHolder.pulseAnimator?.cancel()
+            riderAnimHolder.pulseAnimator = null
+            return@DisposableEffect onDispose {}
+        }
         val anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 1600L
             repeatCount = ValueAnimator.INFINITE
@@ -245,7 +254,7 @@ fun ScooterMapView(
             addUpdateListener { va ->
                 val t = va.animatedFraction
                 riderAnimHolder.pulseRadius = 10f + 16f * t
-                riderAnimHolder.pulseOpacity = 0.50f * (1f - t)
+                riderAnimHolder.pulseOpacity = 0.45f * (1f - t)
                 val style = activeStyle
                 if (style != null && style.isFullyLoaded) {
                     style.getLayerAs<CircleLayer>(LAYER_RIDER_PULSE)?.setProperties(
@@ -354,17 +363,44 @@ fun ScooterMapView(
         }
     }
 
-    // Update accent-dependent colors & cone bitmap if accent changes
-    LaunchedEffect(activeStyle, accentColorInt) {
+    // Update accent-dependent colors, cone & customizable rider marker avatar
+    LaunchedEffect(activeStyle, accentColorInt, riderMarkerStyle, riderMarkerPulse, customMarkerPath, customMarkerNonce) {
         val style = activeStyle ?: return@LaunchedEffect
         if (!style.isFullyLoaded) return@LaunchedEffect
         style.addImage(IMAGE_RIDER_CONE, RiderMarkerBitmaps.createHeadingConeBitmap(accentColorInt))
         style.addImage(IMAGE_MUSIC_PIN, RiderMarkerBitmaps.createMusicPinBitmap(accentColorInt))
+
+        val avatarBmp = when (riderMarkerStyle) {
+            RiderMarkerStyle.SCOOTER -> RiderMarkerBitmaps.createScooterMarkerBitmap(accentColorInt)
+            RiderMarkerStyle.BIKE -> RiderMarkerBitmaps.createBikeMarkerBitmap(accentColorInt)
+            RiderMarkerStyle.ARROW -> RiderMarkerBitmaps.createArrowMarkerBitmap(accentColorInt)
+            RiderMarkerStyle.CUSTOM -> RiderMarkerBitmaps.createCustomPhotoMarkerBitmap(customMarkerPath, accentColorInt)
+                ?: RiderMarkerBitmaps.createScooterMarkerBitmap(accentColorInt)
+            RiderMarkerStyle.DOT -> null
+        }
+        if (avatarBmp != null) {
+            style.addImage(IMAGE_RIDER_AVATAR, avatarBmp)
+        }
+
+        val isDot = riderMarkerStyle == RiderMarkerStyle.DOT
+        val isArrow = riderMarkerStyle == RiderMarkerStyle.ARROW
+        style.getLayerAs<SymbolLayer>(LAYER_RIDER_AVATAR)?.setProperties(
+            visibility(if (isDot) Property.NONE else Property.VISIBLE),
+            iconRotate(if (isArrow) Expression.get("bearing") else Expression.literal(0f)),
+            iconRotationAlignment(
+                if (isArrow) Property.ICON_ROTATION_ALIGNMENT_MAP else Property.ICON_ROTATION_ALIGNMENT_VIEWPORT
+            )
+        )
         style.getLayerAs<CircleLayer>(LAYER_RIDER_CORE)?.setProperties(
-            circleColor(accentColorInt)
+            circleColor(accentColorInt),
+            visibility(if (isDot) Property.VISIBLE else Property.NONE)
+        )
+        style.getLayerAs<CircleLayer>(LAYER_RIDER_OUTER)?.setProperties(
+            visibility(if (isDot) Property.VISIBLE else Property.NONE)
         )
         style.getLayerAs<CircleLayer>(LAYER_RIDER_PULSE)?.setProperties(
-            circleColor(accentColorInt)
+            circleColor(accentColorInt),
+            visibility(if (riderMarkerPulse) Property.VISIBLE else Property.NONE)
         )
         style.getLayerAs<FillLayer>(LAYER_PRIVACY_FILL)?.setProperties(
             fillColor(accentColorInt)
@@ -956,8 +992,9 @@ private fun setupStyleLayers(style: Style, accentColorInt: Int, isLightStyle: Bo
         )
     }
 
-    // 3. Custom pulsing rider marker + directional cone (no default pins)
+    // 3. Custom rider marker (Scooter / Bike / Arrow / Dot / Custom Photo) + directional cone
     style.addImage(IMAGE_RIDER_CONE, RiderMarkerBitmaps.createHeadingConeBitmap(accentColorInt))
+    style.addImage(IMAGE_RIDER_AVATAR, RiderMarkerBitmaps.createScooterMarkerBitmap(accentColorInt))
     if (style.getSource(SOURCE_RIDER) == null) {
         style.addSource(GeoJsonSource(SOURCE_RIDER))
     }
@@ -977,7 +1014,8 @@ private fun setupStyleLayers(style: Style, accentColorInt: Int, isLightStyle: Bo
             CircleLayer(LAYER_RIDER_PULSE, SOURCE_RIDER).withProperties(
                 circleRadius(14f),
                 circleColor(accentColorInt),
-                circleOpacity(0.35f)
+                circleOpacity(0.35f),
+                visibility(Property.NONE)
             )
         )
     }
@@ -987,7 +1025,8 @@ private fun setupStyleLayers(style: Style, accentColorInt: Int, isLightStyle: Bo
                 circleRadius(9f),
                 circleColor(Color.parseColor("#000000")),
                 circleStrokeColor(Color.parseColor("#F4F4F5")),
-                circleStrokeWidth(2f)
+                circleStrokeWidth(2f),
+                visibility(Property.NONE)
             )
         )
     }
@@ -995,7 +1034,19 @@ private fun setupStyleLayers(style: Style, accentColorInt: Int, isLightStyle: Bo
         style.addLayer(
             CircleLayer(LAYER_RIDER_CORE, SOURCE_RIDER).withProperties(
                 circleRadius(5.5f),
-                circleColor(accentColorInt)
+                circleColor(accentColorInt),
+                visibility(Property.NONE)
+            )
+        )
+    }
+    if (style.getLayer(LAYER_RIDER_AVATAR) == null) {
+        style.addLayer(
+            SymbolLayer(LAYER_RIDER_AVATAR, SOURCE_RIDER).withProperties(
+                iconImage(IMAGE_RIDER_AVATAR),
+                iconAllowOverlap(true),
+                iconIgnorePlacement(true),
+                iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
+                visibility(Property.VISIBLE)
             )
         )
     }
@@ -1081,7 +1132,9 @@ private const val LAYER_RIDER_CONE = "volt-rider-cone"
 private const val LAYER_RIDER_PULSE = "volt-rider-pulse"
 private const val LAYER_RIDER_OUTER = "volt-rider-outer"
 private const val LAYER_RIDER_CORE = "volt-rider-core"
+private const val LAYER_RIDER_AVATAR = "volt-rider-avatar"
 private const val IMAGE_RIDER_CONE = "volt-rider-cone-img"
+private const val IMAGE_RIDER_AVATAR = "volt-rider-avatar-img"
 
 private fun isNetworkOnline(context: Context): Boolean {
     return runCatching {

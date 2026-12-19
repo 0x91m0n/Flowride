@@ -47,6 +47,7 @@ import kotlinx.coroutines.withContext
 import xyz.x91m0n.volttrack.ble.HealthConnectHrSync
 import xyz.x91m0n.volttrack.domain.Formatters
 import xyz.x91m0n.volttrack.domain.model.TrackingStatus
+import xyz.x91m0n.volttrack.map.RiderMarkerBitmaps
 import xyz.x91m0n.volttrack.map.ScooterMapView
 import xyz.x91m0n.volttrack.ui.theme.LocalVoltPalette
 import xyz.x91m0n.volttrack.ui.theme.OledActionButton
@@ -187,6 +188,25 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            val customMarkerImageLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.GetContent()
+            ) { uri ->
+                if (uri != null) {
+                    uiScope.launch {
+                        val savedPath = withContext(Dispatchers.IO) {
+                            context.contentResolver.openInputStream(uri)?.use { stream ->
+                                RiderMarkerBitmaps.saveCustomMarkerFromStream(context, stream)
+                            }
+                        }
+                        if (savedPath != null) {
+                            viewModel.setCustomMarkerPath(savedPath)
+                            viewModel.showMessage("Указатель обновлён!")
+                        } else {
+                            viewModel.showMessage("Не удалось загрузить картинку")
+                        }
+                    }
+                }
+            }
 
             fun requestAllTrackingPermissions() {
                 val list = buildList {
@@ -281,6 +301,10 @@ class MainActivity : ComponentActivity() {
                         showTrafficLayer = state.profile.showTrafficLayer,
                         tomtomApiKey = state.profile.tomtomApiKey,
                         tilt3dNonce = state.tilt3dNonce,
+                        riderMarkerStyle = state.riderMarkerStyle,
+                        riderMarkerPulse = state.profile.riderMarkerPulse,
+                        customMarkerPath = state.profile.customMarkerPath,
+                        customMarkerNonce = state.customMarkerNonce,
                         recenterNonce = state.recenterNonce,
                         inspectedSheetBottomPaddingPx = with(density) { 430.dp.roundToPx() },
                         onUserGestureInterruptFollow = viewModel::onUserGestureInterruptFollow,
@@ -305,7 +329,8 @@ class MainActivity : ComponentActivity() {
                             currentVoltage = state.telemetry.startVoltage ?: state.profile.lastKnownVoltage,
                             estimatedRangeKm = state.estimatedRangeKm,
                             showBatteryMetrics = state.profile.showBatteryMetrics,
-                            showDevMockButton = state.profile.showDevMockButton,
+                            debugModeEnabled = state.profile.debugModeEnabled,
+                            pinnedHudActions = state.pinnedHudActions,
                             showHeatmap = state.showHeatmap,
                             enable3dBuildings = state.profile.enable3dBuildings,
                             showTrafficLayer = state.profile.showTrafficLayer,
@@ -318,6 +343,7 @@ class MainActivity : ComponentActivity() {
                             onToggleHeatmap = viewModel::toggleHeatmap,
                             onToggle3dBuildings = { viewModel.toggle3dBuildings(!state.profile.enable3dBuildings) },
                             onToggleTrafficLayer = { viewModel.toggleTrafficLayer(!state.profile.showTrafficLayer) },
+                            onTogglePinHudAction = viewModel::togglePinnedHudAction,
                             onOpenWeatherDetail = { viewModel.setWeatherDetailOpen(true) },
                             onOpenYearWrapped = { viewModel.setYearWrappedOpen(true) },
                             onClearGpxGuide = viewModel::clearGpxGuide,
@@ -391,6 +417,7 @@ class MainActivity : ComponentActivity() {
                                             rides = state.rides,
                                             allTrackPlays = state.allTrackPlays,
                                             showBatteryMetrics = state.profile.showBatteryMetrics,
+                                            debugModeEnabled = state.profile.debugModeEnabled,
                                             wrappedYear = state.wrappedYear,
                                             onOpenYearWrapped = { viewModel.setYearWrappedOpen(true) },
                                             onSelectRide = viewModel::inspectRide
@@ -434,8 +461,11 @@ class MainActivity : ComponentActivity() {
                                             onToggleTrafficLayer = viewModel::toggleTrafficLayer,
                                             onSaveTomTomApiKey = viewModel::saveTomTomApiKey,
                                             onToggleFestiveSnow = viewModel::toggleFestiveSnow,
+                                            onSelectRiderMarkerStyle = viewModel::setRiderMarkerStyle,
+                                            onPickCustomMarkerImage = { customMarkerImageLauncher.launch("image/*") },
+                                            onToggleRiderMarkerPulse = viewModel::toggleRiderMarkerPulse,
                                             onToggleShowBattery = viewModel::toggleShowBatteryMetrics,
-                                            onToggleShowDevMockButton = viewModel::toggleShowDevMockButton,
+                                            onToggleDebugMode = viewModel::toggleDebugMode,
                                             onToggleMockRide = viewModel::toggleMockRide,
                                             onSetMinTrackListenSec = viewModel::setMinTrackListenSec,
                                             onScanHrSensors = viewModel::scanHrSensors,

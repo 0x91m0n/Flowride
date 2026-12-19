@@ -41,12 +41,14 @@ import xyz.x91m0n.volttrack.map.MapMusicPin
 import xyz.x91m0n.volttrack.map.MapPrivacyZoneCircle
 import xyz.x91m0n.volttrack.map.MapStyleOption
 import xyz.x91m0n.volttrack.map.OfflineMapUiState
+import xyz.x91m0n.volttrack.map.RiderMarkerStyle
 import xyz.x91m0n.volttrack.media.NowPlayingState
 import xyz.x91m0n.volttrack.network.OsrmMapMatcher
 import xyz.x91m0n.volttrack.network.RoadMatchResult
 import xyz.x91m0n.volttrack.network.WebhookWorker
 import xyz.x91m0n.volttrack.tracking.SessionEvent
 import xyz.x91m0n.volttrack.ui.components.DashStyle
+import xyz.x91m0n.volttrack.ui.screens.HudAction
 import xyz.x91m0n.volttrack.ui.screens.PrivacyZoneDraft
 import xyz.x91m0n.volttrack.ui.screens.SheetDetent
 import xyz.x91m0n.volttrack.ui.screens.VoltageModalPurpose
@@ -74,6 +76,9 @@ data class VoltTrackUiState(
     val privacyZoneDraft: PrivacyZoneDraft = PrivacyZoneDraft(),
     val showHeatmap: Boolean = false,
     val heatmapTracks: List<List<LiveTrackPoint>> = emptyList(),
+    val pinnedHudActions: Set<HudAction> = emptySet(),
+    val riderMarkerStyle: RiderMarkerStyle = RiderMarkerStyle.SCOOTER,
+    val customMarkerNonce: Int = 0,
     val tilt3dNonce: Int = 0,
     val isWeatherDetailOpen: Boolean = false,
     val isYearWrappedOpen: Boolean = false,
@@ -191,6 +196,8 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
                     mapStyle = MapStyleOption.fromId(profile.mapStyleId),
                     themePreset = AppThemePreset.fromId(profile.themeId),
                     dashStyle = DashStyle.fromId(profile.dashStyleId),
+                    pinnedHudActions = HudAction.parsePinned(profile.pinnedHudActions),
+                    riderMarkerStyle = RiderMarkerStyle.fromId(profile.riderMarkerStyleId),
                     rides = rides,
                     maintenanceItems = maintenance,
                     privacyZones = zones,
@@ -565,6 +572,41 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
     fun toggleFestiveSnow(enabled: Boolean) {
         viewModelScope.launch {
             repo.updateProfile { it.copy(enableFestiveSnow = enabled) }
+        }
+    }
+
+    fun togglePinnedHudAction(action: HudAction) {
+        viewModelScope.launch {
+            repo.updateProfile {
+                it.copy(pinnedHudActions = HudAction.togglePinned(it.pinnedHudActions, action))
+            }
+        }
+    }
+
+    fun setRiderMarkerStyle(style: RiderMarkerStyle) {
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(riderMarkerStyleId = style.id) }
+        }
+    }
+
+    fun toggleRiderMarkerPulse(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(riderMarkerPulse = enabled) }
+        }
+    }
+
+    fun setCustomMarkerPath(path: String) {
+        viewModelScope.launch {
+            repo.updateProfile {
+                it.copy(customMarkerPath = path, riderMarkerStyleId = RiderMarkerStyle.CUSTOM.id)
+            }
+            _uiState.update { it.copy(customMarkerNonce = it.customMarkerNonce + 1) }
+        }
+    }
+
+    fun toggleDebugMode(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(debugModeEnabled = enabled, showDevMockButton = enabled) }
         }
     }
 

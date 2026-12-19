@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Route
@@ -75,6 +76,7 @@ import xyz.x91m0n.volttrack.data.db.PrivacyZoneEntity
 import xyz.x91m0n.volttrack.data.db.ScooterProfileEntity
 import xyz.x91m0n.volttrack.map.MapStyleOption
 import xyz.x91m0n.volttrack.map.OfflineMapUiState
+import xyz.x91m0n.volttrack.map.RiderMarkerStyle
 import xyz.x91m0n.volttrack.tracking.RideControlReceiver
 import xyz.x91m0n.volttrack.ui.components.DashStyle
 import xyz.x91m0n.volttrack.ui.theme.AppThemePreset
@@ -113,8 +115,11 @@ fun SettingsTabContent(
     onToggleTrafficLayer: (Boolean) -> Unit,
     onSaveTomTomApiKey: (String) -> Unit,
     onToggleFestiveSnow: (Boolean) -> Unit,
+    onSelectRiderMarkerStyle: (RiderMarkerStyle) -> Unit,
+    onPickCustomMarkerImage: () -> Unit,
+    onToggleRiderMarkerPulse: (Boolean) -> Unit,
     onToggleShowBattery: (Boolean) -> Unit,
-    onToggleShowDevMockButton: (Boolean) -> Unit,
+    onToggleDebugMode: (Boolean) -> Unit,
     onToggleMockRide: () -> Unit,
     onSetMinTrackListenSec: (Int) -> Unit,
     onScanHrSensors: () -> Unit,
@@ -274,6 +279,51 @@ fun SettingsTabContent(
                 ToggleRow("Показывать заряд и вольтаж батареи", profile.showBatteryMetrics, onToggleShowBattery)
                 ToggleRow("Автопауза на светофорах (2 мин)", profile.autoPauseEnabled, onToggleAutoPause)
                 ToggleRow("Не гасить экран во время поездки", profile.keepScreenOn, onToggleKeepScreenOn)
+            }
+        }
+
+        // 2a. Custom rider marker (Scooter / Bike / Arrow / Dot / Custom Photo)
+        OledCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("УКАЗАТЕЛЬ ПОЗИЦИИ НА КАРТЕ", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                val activeMarker = RiderMarkerStyle.fromId(profile.riderMarkerStyleId)
+                RiderMarkerStyle.entries.chunked(3).forEach { rowStyles ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        rowStyles.forEach { st ->
+                            val selected = st == activeMarker
+                            OledActionButton(
+                                text = st.label,
+                                containerColor = if (selected) palette.accent else palette.surfaceElevated,
+                                contentColor = if (selected) palette.onAccent else palette.textPrimary,
+                                borderColor = if (selected) palette.accent else palette.border,
+                                onClick = { onSelectRiderMarkerStyle(st) },
+                                modifier = Modifier.weight(1f),
+                                minHeight = 38.dp
+                            )
+                        }
+                        if (rowStyles.size < 3) {
+                            repeat(3 - rowStyles.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+                OledActionButton(
+                    text = if (profile.customMarkerPath.isNotBlank()) "Заменить своё фото" else "Загрузить свою картинку",
+                    icon = Icons.Rounded.Image,
+                    containerColor = palette.surfaceElevated,
+                    contentColor = palette.accent,
+                    borderColor = palette.accent.copy(alpha = 0.5f),
+                    onClick = onPickCustomMarkerImage,
+                    modifier = Modifier.fillMaxWidth(),
+                    minHeight = 40.dp
+                )
+                ToggleRow("Пульсация (мигание) указателя", profile.riderMarkerPulse, onToggleRiderMarkerPulse)
+                Text(
+                    text = "Нужные кнопки карты можно закрепить на главном экране через выпадающее меню (иконка под шестерёнкой → 📌).",
+                    style = VoltTypography.labelMicro,
+                    color = palette.textSecondary
+                )
             }
         }
 
@@ -782,26 +832,28 @@ fun SettingsTabContent(
             }
         }
 
-        // 10. Developer / Simulation mode (clear explanation instead of mysterious button on main screen!)
+        // 10. Developer / Debug Mode (hides mock rides and test filters from regular users)
         OledCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("РЕЖИМ ТЕСТИРОВАНИЯ (ДЛЯ РАЗРАБОТКИ)", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                Text("РЕЖИМ РАЗРАБОТЧИКА (DEBUG MODE)", style = VoltTypography.labelMicro, color = palette.textSecondary)
                 Text(
-                    text = "Тест-заезд (Mock Ride) симулирует поездку по улицам с разной скоростью, чтобы проверить карту, графики и камеру без выхода на улицу. Обычному пользователю на главном экране он не нужен.",
+                    text = "По умолчанию отображаются только реальные поездки. Включите Debug Mode, чтобы видеть фильтры тестовых заездов и запускать симуляцию (Mock Ride).",
                     style = VoltMaterialTypography.bodyMedium,
                     color = palette.textSecondary
                 )
-                ToggleRow("Показывать кнопку «Тест-заезд» на карте", profile.showDevMockButton, onToggleShowDevMockButton)
-                OledActionButton(
-                    text = if (isMockRideRunning) "Остановить тест-заезд" else "Запустить тест-заезд",
-                    icon = Icons.Rounded.PlayCircleOutline,
-                    containerColor = if (isMockRideRunning) palette.danger else palette.surfaceElevated,
-                    contentColor = if (isMockRideRunning) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
-                    borderColor = if (isMockRideRunning) palette.danger else palette.border,
-                    onClick = onToggleMockRide,
-                    modifier = Modifier.fillMaxWidth(),
-                    minHeight = 40.dp
-                )
+                ToggleRow("Debug Mode (тестовые заезды и фильтры)", profile.debugModeEnabled, onToggleDebugMode)
+                if (profile.debugModeEnabled || isMockRideRunning) {
+                    OledActionButton(
+                        text = if (isMockRideRunning) "Остановить тест-заезд" else "Запустить тест-заезд",
+                        icon = Icons.Rounded.PlayCircleOutline,
+                        containerColor = if (isMockRideRunning) palette.danger else palette.surfaceElevated,
+                        contentColor = if (isMockRideRunning) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
+                        borderColor = if (isMockRideRunning) palette.danger else palette.border,
+                        onClick = onToggleMockRide,
+                        modifier = Modifier.fillMaxWidth(),
+                        minHeight = 40.dp
+                    )
+                }
             }
         }
 

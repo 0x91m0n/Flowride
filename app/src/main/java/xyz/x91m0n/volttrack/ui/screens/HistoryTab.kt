@@ -72,8 +72,8 @@ import xyz.x91m0n.volttrack.ui.theme.VoltMaterialTypography
 import xyz.x91m0n.volttrack.ui.theme.VoltTypography
 
 private enum class RideListFilter(val label: String) {
-    ALL("Все"),
     REAL("Реальные"),
+    ALL("Все"),
     MOCK("Тест")
 }
 
@@ -82,6 +82,7 @@ fun HistoryTabContent(
     rides: List<RideEntity>,
     allTrackPlays: List<RideTrackPlayEntity>,
     showBatteryMetrics: Boolean,
+    debugModeEnabled: Boolean,
     wrappedYear: Int,
     onOpenYearWrapped: () -> Unit,
     onSelectRide: (RideEntity) -> Unit
@@ -89,14 +90,17 @@ fun HistoryTabContent(
     val palette = LocalVoltPalette.current
     var statsPeriod by remember { mutableStateOf(StatsPeriod.WEEK) }
     var showDetailedAnalytics by remember { mutableStateOf(false) }
-    var filter by remember { mutableStateOf(RideListFilter.ALL) }
+    var filter by remember(debugModeEnabled) { mutableStateOf(RideListFilter.REAL) }
     var query by remember { mutableStateOf("") }
 
     val finished = rides.filter { it.endedAtMs != null }
+    val realFinished = finished.filter { !it.isMock }
+    val baseForEmptyCheck = if (debugModeEnabled) finished else realFinished
+    val activeFilter = if (debugModeEnabled) filter else RideListFilter.REAL
     val filtered = finished.filter { ride ->
-        val matchesType = when (filter) {
-            RideListFilter.ALL -> true
+        val matchesType = when (activeFilter) {
             RideListFilter.REAL -> !ride.isMock
+            RideListFilter.ALL -> true
             RideListFilter.MOCK -> ride.isMock
         }
         val q = query.trim().lowercase()
@@ -107,7 +111,7 @@ fun HistoryTabContent(
         matchesType && matchesQuery
     }
 
-    if (finished.isEmpty()) {
+    if (baseForEmptyCheck.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
@@ -318,29 +322,31 @@ fun HistoryTabContent(
             }
         }
 
-        // Filter chips & search bar
+        // Filter chips (only shown in Debug Mode!) & search bar
         item(key = "filter_bar") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    RideListFilter.entries.forEach { f ->
-                        val active = f == filter
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (active) palette.accent else palette.surfaceElevated)
-                                .border(1.dp, if (active) palette.accent else palette.border, RoundedCornerShape(10.dp))
-                                .clickable { filter = f }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = f.label,
-                                style = VoltTypography.labelMicro.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (active) palette.onAccent else palette.textPrimary
-                            )
+                if (debugModeEnabled) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        RideListFilter.entries.forEach { f ->
+                            val active = f == filter
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (active) palette.accent else palette.surfaceElevated)
+                                    .border(1.dp, if (active) palette.accent else palette.border, RoundedCornerShape(10.dp))
+                                    .clickable { filter = f }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = f.label,
+                                    style = VoltTypography.labelMicro.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (active) palette.onAccent else palette.textPrimary
+                                )
+                            }
                         }
                     }
                 }
-                if (finished.size >= 4 || query.isNotBlank()) {
+                if (baseForEmptyCheck.size >= 4 || query.isNotBlank()) {
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },

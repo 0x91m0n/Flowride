@@ -4,6 +4,14 @@ Native Android ride tracker built for electric scooters with 3D vector maps, tra
 
 ## Features
 
+- **Clean Pinnable Map HUD**:
+  - All map tools (`Камера`, `Приборка`, `Теплокарта`, `3D-здания`, `Пробки`, `Итоги года`) live in a single collapsible dropdown menu.
+  - Tap the **📌 Pin** icon next to any tool to keep it permanently on the main screen.
+- **Customizable Non-Blinking Rider Marker**:
+  - Choose between **Самокат**, **Велосипед**, **Стрелка**, **Точка**, or upload **your own photo** (circular cropped avatar).
+  - Pulsing animation is **OFF by default** (toggleable in Settings).
+- **Debug Mode**:
+  - Real rides are shown by default with zero test-ride clutter; enable **Debug Mode** in Settings to unlock mock rides and ride type filters.
 - **3D Vector Maps, Traffic & Offline Storage (MapLibre Native)**:
   - OpenFreeMap Dark+, Liberty, Fiord, and CARTO Dark Matter styles (no API keys required).
   - **3D Extruded Buildings** (`FillExtrusionLayer` from OpenMapTiles `render_height`) with 1-tap `3D` camera tilt toggle.
@@ -45,7 +53,7 @@ Native Android ride tracker built for electric scooters with 3D vector maps, tra
 - Kotlin 2.0, Jetpack Compose, Material 3, Gradle 8.11.1, AGP 8.9.1
 - Compile SDK 36, Target SDK 35, Min SDK 29
 - MapLibre Native Android SDK `12.3.1`
-- Room (SQLite, schema **v6** with migrations `1→2→3→4→5→6`)
+- Room (SQLite, schema **v7** with migrations `1→2→3→4→5→6→7`)
 - Android Health Connect `1.1.0`
 - Play Services Location, WorkManager, OkHttp, kotlinx.serialization
 
