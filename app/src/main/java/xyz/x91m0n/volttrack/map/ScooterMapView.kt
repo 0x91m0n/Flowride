@@ -60,6 +60,7 @@ import org.maplibre.android.style.layers.PropertyFactory.iconAllowOverlap
 import org.maplibre.android.style.layers.PropertyFactory.iconIgnorePlacement
 import org.maplibre.android.style.layers.PropertyFactory.iconImage
 import org.maplibre.android.style.layers.PropertyFactory.iconOpacity
+import org.maplibre.android.style.layers.PropertyFactory.iconPitchAlignment
 import org.maplibre.android.style.layers.PropertyFactory.iconRotate
 import org.maplibre.android.style.layers.PropertyFactory.iconRotationAlignment
 import org.maplibre.android.style.layers.PropertyFactory.iconSize
@@ -77,14 +78,12 @@ import org.maplibre.android.style.layers.PropertyFactory.textField
 import org.maplibre.android.style.layers.PropertyFactory.textFont
 import org.maplibre.android.style.layers.PropertyFactory.textHaloColor
 import org.maplibre.android.style.layers.PropertyFactory.textHaloWidth
+import org.maplibre.android.style.layers.PropertyFactory.textOpacity
 import org.maplibre.android.style.layers.PropertyFactory.textSize
 import org.maplibre.android.style.layers.PropertyFactory.visibility
-import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonOptions
 import org.maplibre.android.style.sources.GeoJsonSource
-import org.maplibre.android.style.sources.RasterSource
-import org.maplibre.android.style.sources.TileSet
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
@@ -130,20 +129,25 @@ fun ScooterMapView(
     showHeatmap: Boolean = false,
     heatmapTracks: List<List<LiveTrackPoint>> = emptyList(),
     gpxGuidePoints: List<Pair<Double, Double>> = emptyList(),
+    navRoutePoints: List<Pair<Double, Double>> = emptyList(),
+    navDestPoint: Pair<Double, Double>? = null,
     musicPins: List<MapMusicPin> = emptyList(),
     inspectedFocusPoint: LiveTrackPoint? = null,
     focusCameraNonce: Int = 0,
     enable3dBuildings: Boolean = true,
+    is3dTiltActive: Boolean = false,
     showTrafficLayer: Boolean = false,
-    tomtomApiKey: String = "",
     tilt3dNonce: Int = 0,
-    riderMarkerStyle: RiderMarkerStyle = RiderMarkerStyle.SCOOTER,
+    riderMarkerStyle: RiderMarkerStyle = RiderMarkerStyle.ARROW,
     riderMarkerPulse: Boolean = false,
     customMarkerPath: String = "",
     customMarkerNonce: Int = 0,
     currentSpeedKmh: Float = 0f,
     currentAccelMs2: Float = 0f,
-    enableMotionEffects: Boolean = true
+    enableMotionEffects: Boolean = true,
+    onMapLongClick: (Double, Double) -> Unit = { _, _ -> },
+    onTrafficStatusMessage: (String) -> Unit = {},
+    onTiltChangedFromMap: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -156,7 +160,11 @@ fun ScooterMapView(
     val latestCameraMode by rememberUpdatedState(cameraMode)
     val latestOnUserGesture by rememberUpdatedState(onUserGestureInterruptFollow)
     val latestOnCenterChanged by rememberUpdatedState(onMapCenterChanged)
+    val latestOnMapLongClick by rememberUpdatedState(onMapLongClick)
+    val latestOnTiltChanged by rememberUpdatedState(onTiltChangedFromMap)
+    val latestIs3dTilt by rememberUpdatedState(is3dTiltActive)
     val latestAccentInt by rememberUpdatedState(accentColorInt)
+    val latestIsLightStyle by rememberUpdatedState(mapStyleOption.isLight)
 
     // Ensure MapLibre singleton is initialized before MapView instantiation
     remember(context) {
@@ -289,7 +297,7 @@ fun ScooterMapView(
             map.getStyle { style ->
                 if (style.isFullyLoaded) {
                     Log.d("VoltMap", "onDidFinishLoadingStyle: ${style.uri}")
-                    setupStyleLayers(context, style, latestAccentInt, mapStyleOption.isLight)
+                    setupStyleLayers(style, latestAccentInt, latestIsLightStyle)
                     activeStyle = style
                     styleLoadFailures = 0
                 }
@@ -325,6 +333,10 @@ fun ScooterMapView(
                     if (target != null) {
                         latestOnCenterChanged(target.latitude, target.longitude)
                     }
+                    latestOnTiltChanged(mlMap.cameraPosition.tilt > 18.0)
+                },
+                onLongClick = { lat, lng ->
+                    latestOnMapLongClick(lat, lng)
                 }
             )
             // Initial camera center (automatically jumps to user's actual GPS fix as soon as available)
@@ -360,7 +372,7 @@ fun ScooterMapView(
             Log.d("VoltMap", "Loading style: $effectiveStyleUrl (attempt retry=$styleRetryNonce)")
             map.setStyle(Style.Builder().fromUri(effectiveStyleUrl)) { style ->
                 Log.d("VoltMap", "setStyle callback fired: ${style.uri}")
-                setupStyleLayers(context, style, latestAccentInt, mapStyleOption.isLight)
+                setupStyleLayers(style, latestAccentInt, latestIsLightStyle)
                 activeStyle = style
                 loadedStyleUrl = effectiveStyleUrl
                 styleLoadFailures = 0
@@ -368,8 +380,8 @@ fun ScooterMapView(
         }
     }
 
-    // Update accent-dependent colors, 3D vehicle models, headlight beam & brake light
-    LaunchedEffect(activeStyle, accentColorInt, riderMarkerStyle, riderMarkerPulse, customMarkerPath, customMarkerNonce, enableMotionEffects) {
+    // Update accent-dependent colors, minimalist markers (Курсор / Точка + курс / Своё фото), headlight & brake glow
+    LaunchedEffect(activeStyle, accentColorInt, mapStyleOption.isLight, riderMarkerStyle, riderMarkerPulse, customMarkerPath, customMarkerNonce, enableMotionEffects) {
         val style = activeStyle ?: return@LaunchedEffect
         if (!style.isFullyLoaded) return@LaunchedEffect
         style.addImage(IMAGE_RIDER_CONE, RiderMarkerBitmaps.createHeadlightBeamBitmap())
@@ -377,43 +389,56 @@ fun ScooterMapView(
         style.addImage(IMAGE_MUSIC_PIN, RiderMarkerBitmaps.createMusicPinBitmap(accentColorInt))
 
         val avatarBmp = when (riderMarkerStyle) {
-            RiderMarkerStyle.SCOOTER,
-            RiderMarkerStyle.BIKE,
-            RiderMarkerStyle.ARROW -> RiderMarkerBitmaps.create3dModelMarkerBitmap(context, riderMarkerStyle)
+            RiderMarkerStyle.ARROW,
+            RiderMarkerStyle.DOT -> RiderMarkerBitmaps.createRiderMarkerBitmap(
+                style = riderMarkerStyle,
+                accentColorInt = accentColorInt,
+                isLightMap = mapStyleOption.isLight
+            )
             RiderMarkerStyle.CUSTOM -> RiderMarkerBitmaps.createCustomPhotoMarkerBitmap(customMarkerPath, accentColorInt)
-                ?: RiderMarkerBitmaps.create3dModelMarkerBitmap(context, RiderMarkerStyle.SCOOTER)
-            RiderMarkerStyle.DOT -> null
+                ?: RiderMarkerBitmaps.createRiderMarkerBitmap(
+                    style = RiderMarkerStyle.ARROW,
+                    accentColorInt = accentColorInt,
+                    isLightMap = mapStyleOption.isLight
+                )
         }
-        if (avatarBmp != null) {
-            style.addImage(IMAGE_RIDER_AVATAR, avatarBmp)
-        }
+        style.addImage(IMAGE_RIDER_AVATAR, avatarBmp)
 
-        val isDot = riderMarkerStyle == RiderMarkerStyle.DOT
         val isCustomPhoto = riderMarkerStyle == RiderMarkerStyle.CUSTOM
-        val vehicleScale = when (riderMarkerStyle) {
-            RiderMarkerStyle.SCOOTER -> 0.56f
-            RiderMarkerStyle.BIKE -> 0.56f
-            RiderMarkerStyle.ARROW -> 0.42f
-            RiderMarkerStyle.CUSTOM -> 0.48f
-            RiderMarkerStyle.DOT -> 0.5f
+        val zoomScaledSize = Expression.interpolate(
+            Expression.linear(),
+            Expression.zoom(),
+            Expression.stop(12, 0.28f),
+            Expression.stop(15, 0.36f),
+            Expression.stop(17, 0.44f),
+            Expression.stop(19, 0.52f)
+        )
+        val pitchAlign = if (isCustomPhoto) {
+            Property.ICON_PITCH_ALIGNMENT_VIEWPORT
+        } else {
+            Property.ICON_PITCH_ALIGNMENT_MAP
         }
         style.getLayerAs<SymbolLayer>(LAYER_RIDER_AVATAR)?.setProperties(
-            visibility(if (isDot) Property.NONE else Property.VISIBLE),
-            iconSize(vehicleScale),
+            visibility(Property.VISIBLE),
+            iconSize(zoomScaledSize),
             iconRotate(if (isCustomPhoto) Expression.literal(0f) else Expression.get("bearing")),
             iconRotationAlignment(
                 if (isCustomPhoto) Property.ICON_ROTATION_ALIGNMENT_VIEWPORT else Property.ICON_ROTATION_ALIGNMENT_MAP
-            )
+            ),
+            iconPitchAlignment(pitchAlign)
         )
         style.getLayerAs<SymbolLayer>(LAYER_RIDER_CONE)?.setProperties(
-            visibility(if (enableMotionEffects) Property.VISIBLE else Property.NONE)
+            visibility(if (enableMotionEffects) Property.VISIBLE else Property.NONE),
+            iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP)
+        )
+        style.getLayerAs<SymbolLayer>(LAYER_RIDER_BRAKE)?.setProperties(
+            iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP)
         )
         style.getLayerAs<CircleLayer>(LAYER_RIDER_CORE)?.setProperties(
-            circleColor(accentColorInt),
-            visibility(if (isDot) Property.VISIBLE else Property.NONE)
+            visibility(Property.NONE)
         )
         style.getLayerAs<CircleLayer>(LAYER_RIDER_OUTER)?.setProperties(
-            visibility(if (isDot) Property.VISIBLE else Property.NONE)
+            visibility(Property.NONE)
         )
         style.getLayerAs<CircleLayer>(LAYER_RIDER_PULSE)?.setProperties(
             circleColor(accentColorInt),
@@ -461,13 +486,13 @@ fun ScooterMapView(
         )
     }
 
-    // Animate camera tilt when user toggles 3D pill
+    // Animate camera tilt when user taps the 1-tap 2D/3D toggle button
     LaunchedEffect(mapLibreMap, tilt3dNonce) {
         if (tilt3dNonce <= 0) return@LaunchedEffect
         val map = mapLibreMap ?: return@LaunchedEffect
         val current = map.cameraPosition
-        val targetTilt = if (enable3dBuildings) 48.0 else 0.0
-        val targetZoom = if (enable3dBuildings && current.zoom < 15.2) 15.8 else current.zoom
+        val targetTilt = if (latestIs3dTilt) 54.0 else 0.0
+        val targetZoom = if (latestIs3dTilt && current.zoom < 15.2) 16.0 else current.zoom
         map.animateCamera(
             CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder()
@@ -477,48 +502,17 @@ fun ScooterMapView(
                     .tilt(targetTilt)
                     .build()
             ),
-            600
+            550
         )
     }
 
-    // Live TomTom Traffic raster overlay (with key) or OSM major-arteries highlight fallback (no key)
-    LaunchedEffect(activeStyle, showTrafficLayer, tomtomApiKey) {
+    // OSM major arteries highlight when traffic toggle is on in MapLibre mode (live traffic runs in Yandex MapKit!)
+    LaunchedEffect(activeStyle, showTrafficLayer) {
         val style = activeStyle ?: return@LaunchedEffect
         if (!style.isFullyLoaded) return@LaunchedEffect
-        val arteries = style.getLayerAs<LineLayer>(LAYER_ROAD_ARTERIES)
-
-        if (!showTrafficLayer) {
-            arteries?.setProperties(visibility(Property.NONE))
-            style.getLayerAs<RasterLayer>(LAYER_TRAFFIC_RASTER)?.setProperties(visibility(Property.NONE))
-            return@LaunchedEffect
-        }
-
-        val cleanKey = tomtomApiKey.trim()
-        val isOnline = isNetworkOnline(context)
-        if (cleanKey.isNotEmpty() && isOnline) {
-            arteries?.setProperties(visibility(Property.NONE))
-            val trafficUrl = "https://api.tomtom.com/traffic/map/4/tile/flow/relative0-dark/{z}/{x}/{y}.png?key=$cleanKey&tileSize=256&thickness=6"
-            if (style.getSource(SOURCE_TRAFFIC_RASTER) != null) {
-                if (style.getLayer(LAYER_TRAFFIC_RASTER) != null) {
-                    style.removeLayer(LAYER_TRAFFIC_RASTER)
-                }
-                style.removeSource(SOURCE_TRAFFIC_RASTER)
-            }
-            val tileSet = TileSet("2.1.0", trafficUrl)
-            style.addSource(RasterSource(SOURCE_TRAFFIC_RASTER, tileSet, 256))
-            val trafficLayer = RasterLayer(LAYER_TRAFFIC_RASTER, SOURCE_TRAFFIC_RASTER).withProperties(
-                rasterOpacity(0.88f),
-                visibility(Property.VISIBLE)
-            )
-            if (style.getLayer(LAYER_TRACK_CASING) != null) {
-                style.addLayerBelow(trafficLayer, LAYER_TRACK_CASING)
-            } else {
-                style.addLayer(trafficLayer)
-            }
-        } else {
-            style.getLayerAs<RasterLayer>(LAYER_TRAFFIC_RASTER)?.setProperties(visibility(Property.NONE))
-            arteries?.setProperties(visibility(Property.VISIBLE))
-        }
+        style.getLayerAs<LineLayer>(LAYER_ROAD_ARTERIES)?.setProperties(
+            visibility(if (showTrafficLayer) Property.VISIBLE else Property.NONE)
+        )
     }
 
     // Personal Heatmap layer
@@ -548,6 +542,25 @@ fun ScooterMapView(
         }
         val coords = gpxGuidePoints.map { (lat, lng) -> Point.fromLngLat(lng, lat) }
         source.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(coords)))
+    }
+
+    // Active A->B Navigator route overlay
+    LaunchedEffect(activeStyle, navRoutePoints, navDestPoint) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        val lineSource = style.getSourceAs<GeoJsonSource>(SOURCE_NAV_ROUTE)
+        val destSource = style.getSourceAs<GeoJsonSource>(SOURCE_NAV_DEST)
+        if (navRoutePoints.size < 2) {
+            lineSource?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+        } else {
+            val coords = navRoutePoints.map { (lat, lng) -> Point.fromLngLat(lng, lat) }
+            lineSource?.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(coords)))
+        }
+        if (navDestPoint == null) {
+            destSource?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+        } else {
+            destSource?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(navDestPoint.second, navDestPoint.first)))
+        }
     }
 
     // Music pin markers on inspected ride
@@ -697,6 +710,7 @@ fun ScooterMapView(
                     lat = targetLat,
                     lng = targetLng,
                     bearing = targetBearing,
+                    is3dTiltActive = latestIs3dTilt,
                     animateMs = 600
                 )
             } else if (cameraMode == CameraMode.FOLLOW || cameraMode == CameraMode.COURSE_UP) {
@@ -707,6 +721,7 @@ fun ScooterMapView(
                     lat = targetLat,
                     lng = targetLng,
                     bearing = targetBearing,
+                    is3dTiltActive = latestIs3dTilt,
                     animateMs = 450
                 )
             }
@@ -727,6 +742,7 @@ fun ScooterMapView(
             lat = pos.latitude,
             lng = pos.longitude,
             bearing = pos.bearingDeg,
+            is3dTiltActive = latestIs3dTilt,
             animateMs = 550
         )
     }
@@ -784,7 +800,8 @@ private suspend fun suspendCancellableCoroutineMap(mapView: MapView): MapLibreMa
 private fun configureMapUiAndListeners(
     map: MapLibreMap,
     onGesture: () -> Unit,
-    onCameraIdle: () -> Unit
+    onCameraIdle: () -> Unit,
+    onLongClick: (Double, Double) -> Unit
 ) {
     map.uiSettings.apply {
         isCompassEnabled = false
@@ -792,6 +809,7 @@ private fun configureMapUiAndListeners(
         isRotateGesturesEnabled = true
         isScrollGesturesEnabled = true
         isZoomGesturesEnabled = true
+        isQuickZoomGesturesEnabled = true
     }
     map.addOnCameraMoveStartedListener { reason ->
         if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
@@ -801,9 +819,13 @@ private fun configureMapUiAndListeners(
     map.addOnCameraIdleListener {
         onCameraIdle()
     }
+    map.addOnMapLongClickListener { point ->
+        onLongClick(point.latitude, point.longitude)
+        true
+    }
 }
 
-private fun setupStyleLayers(context: Context, style: Style, accentColorInt: Int, isLightStyle: Boolean = false) {
+private fun setupStyleLayers(style: Style, accentColorInt: Int, isLightStyle: Boolean = false) {
     // 0. 3D Extruded Buildings, road arteries fallback & house numbers (OpenMapTiles)
     if (style.getSource("openmaptiles") != null && style.getLayer(LAYER_3D_BUILDINGS) == null) {
         val buildings3d = FillExtrusionLayer(LAYER_3D_BUILDINGS, "openmaptiles").apply {
@@ -864,18 +886,44 @@ private fun setupStyleLayers(context: Context, style: Style, accentColorInt: Int
         style.addLayer(arteries)
     }
 
-    // House numbers overlay for OpenMapTiles-based styles (OpenFreeMap Dark / Liberty / Fiord)
+    // House numbers overlay for OpenMapTiles-based styles (subtle & unobtrusive!)
+    val subtleHouseTextSize = Expression.interpolate(
+        Expression.linear(),
+        Expression.zoom(),
+        Expression.stop(16.2, 8.0f),
+        Expression.stop(18.5, 9.8f)
+    )
+    val subtleHouseColor = if (isLightStyle) "#64748B" else "#7E8BA0"
+    val subtleHouseHalo = if (isLightStyle) "#F8FAFC" else "#0D131F"
+
+    style.layers.forEach { layer ->
+        val idLower = layer.id.lowercase()
+        if (layer is SymbolLayer && layer.id != LAYER_HOUSENUMBERS &&
+            (idLower.contains("housenum") || idLower.contains("house_num"))
+        ) {
+            layer.minZoom = 16.2f
+            layer.setProperties(
+                textSize(subtleHouseTextSize),
+                textOpacity(0.45f),
+                textColor(subtleHouseColor),
+                textHaloColor(subtleHouseHalo),
+                textHaloWidth(0.65f)
+            )
+        }
+    }
+
     if (style.getSource("openmaptiles") != null && style.getLayer(LAYER_HOUSENUMBERS) == null) {
         val houseLayer = SymbolLayer(LAYER_HOUSENUMBERS, "openmaptiles").apply {
             sourceLayer = "housenumber"
-            minZoom = 15.2f
+            minZoom = 16.2f
             setProperties(
                 textField(Expression.get("housenumber")),
                 textFont(arrayOf("Noto Sans Regular")),
-                textSize(10.5f),
-                textColor(if (isLightStyle) "#44444C" else "#B4B4BE"),
-                textHaloColor(if (isLightStyle) "#FFFFFF" else "#050508"),
-                textHaloWidth(1.2f),
+                textSize(subtleHouseTextSize),
+                textOpacity(0.46f),
+                textColor(subtleHouseColor),
+                textHaloColor(subtleHouseHalo),
+                textHaloWidth(0.65f),
                 textAllowOverlap(false)
             )
         }
@@ -1025,10 +1073,53 @@ private fun setupStyleLayers(context: Context, style: Style, accentColorInt: Int
         )
     }
 
-    // 3. Custom 3D rider marker (Scooter / Bike / Arrow / Dot / Custom Photo) + headlight & brake glow
+    // 2d. Active A->B navigator route & destination marker (below rider beacon)
+    if (style.getSource(SOURCE_NAV_ROUTE) == null) {
+        style.addSource(GeoJsonSource(SOURCE_NAV_ROUTE))
+    }
+    if (style.getLayer(LAYER_NAV_ROUTE_CASING) == null) {
+        style.addLayer(
+            LineLayer(LAYER_NAV_ROUTE_CASING, SOURCE_NAV_ROUTE).withProperties(
+                lineWidth(9.5f),
+                lineColor(Color.parseColor("#08101C")),
+                lineOpacity(0.85f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+    if (style.getLayer(LAYER_NAV_ROUTE_LINE) == null) {
+        style.addLayer(
+            LineLayer(LAYER_NAV_ROUTE_LINE, SOURCE_NAV_ROUTE).withProperties(
+                lineWidth(5.5f),
+                lineColor(Color.parseColor("#38BDF8")),
+                lineOpacity(0.95f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+    if (style.getSource(SOURCE_NAV_DEST) == null) {
+        style.addSource(GeoJsonSource(SOURCE_NAV_DEST))
+    }
+    if (style.getLayer(LAYER_NAV_DEST) == null) {
+        style.addLayer(
+            CircleLayer(LAYER_NAV_DEST, SOURCE_NAV_DEST).withProperties(
+                circleRadius(9f),
+                circleColor(Color.parseColor("#38BDF8")),
+                circleStrokeColor(Color.WHITE),
+                circleStrokeWidth(2.8f)
+            )
+        )
+    }
+
+    // 3. Crisp procedural 3D rider marker + headlight & brake glow
     style.addImage(IMAGE_RIDER_CONE, RiderMarkerBitmaps.createHeadlightBeamBitmap())
     style.addImage(IMAGE_RIDER_BRAKE, RiderMarkerBitmaps.createBrakeLightBitmap())
-    style.addImage(IMAGE_RIDER_AVATAR, RiderMarkerBitmaps.create3dModelMarkerBitmap(context, RiderMarkerStyle.SCOOTER))
+    style.addImage(
+        IMAGE_RIDER_AVATAR,
+        RiderMarkerBitmaps.createRiderMarkerBitmap(RiderMarkerStyle.ARROW, accentColorInt, isLightStyle)
+    )
     if (style.getSource(SOURCE_RIDER) == null) {
         style.addSource(GeoJsonSource(SOURCE_RIDER))
     }
@@ -1116,6 +1207,7 @@ private fun applyCameraForMode(
     lat: Double,
     lng: Double,
     bearing: Float,
+    is3dTiltActive: Boolean,
     animateMs: Int
 ) {
     val currentZoom = map.cameraPosition.zoom
@@ -1127,14 +1219,14 @@ private fun applyCameraForMode(
         CameraMode.FOLLOW -> {
             builder
                 .bearing(0.0)
-                .tilt(0.0)
+                .tilt(if (is3dTiltActive) 54.0 else 0.0)
                 .zoom(if (currentZoom < 15.0) 16.5 else currentZoom)
                 .padding(0.0, 0.0, 0.0, viewHeight * 0.14)
         }
         CameraMode.COURSE_UP -> {
             builder
                 .bearing(bearing.toDouble())
-                .tilt(44.0)
+                .tilt(if (is3dTiltActive) 56.0 else 0.0)
                 .zoom(if (currentZoom < 16.2) 17.4 else currentZoom)
                 // Push target into lower third for better road-ahead visibility
                 .padding(0.0, viewHeight * 0.34, 0.0, viewHeight * 0.12)
@@ -1212,6 +1304,12 @@ private const val LAYER_HEATMAP_CORE = "volt-heatmap-core"
 
 private const val SOURCE_GPX_GUIDE = "volt-gpx-guide-source"
 private const val LAYER_GPX_GUIDE = "volt-gpx-guide"
+
+private const val SOURCE_NAV_ROUTE = "volt-nav-route-source"
+private const val LAYER_NAV_ROUTE_CASING = "volt-nav-route-casing"
+private const val LAYER_NAV_ROUTE_LINE = "volt-nav-route-line"
+private const val SOURCE_NAV_DEST = "volt-nav-dest-source"
+private const val LAYER_NAV_DEST = "volt-nav-dest"
 
 private const val SOURCE_MUSIC_PINS = "volt-music-pins-source"
 private const val LAYER_MUSIC_PINS = "volt-music-pins"

@@ -37,7 +37,7 @@ import xyz.x91m0n.volttrack.domain.model.LiveTrackPoint
 import xyz.x91m0n.volttrack.domain.model.TrackingStatus
 import xyz.x91m0n.volttrack.media.MediaPlaybackMonitor
 import xyz.x91m0n.volttrack.media.TrackPlayRecordEvent
-import xyz.x91m0n.volttrack.network.OpenMeteoClient
+import xyz.x91m0n.volttrack.network.WeatherRepository
 import xyz.x91m0n.volttrack.network.OsrmMapMatcher
 import xyz.x91m0n.volttrack.network.RoadMatchResult
 import xyz.x91m0n.volttrack.network.WebhookWorker
@@ -422,7 +422,8 @@ class RideSessionCoordinator(
 
     private fun fetchWeatherForRide(lat: Double, lng: Double) {
         scope.launch {
-            val snap = OpenMeteoClient.fetchCurrentWeather(lat, lng) ?: return@launch
+            val yandexKey = repository.getProfile().yandexWeatherApiKey
+            val snap = WeatherRepository.fetchWeather(lat, lng, yandexKey) ?: return@launch
             engine.setWeather(snap)
             _telemetry.value = engine.snapshot()
             val rideId = activeRideId ?: return@launch
@@ -580,7 +581,8 @@ class RideSessionCoordinator(
 
     fun refreshPreviewWeather(lat: Double, lng: Double) {
         scope.launch {
-            val snap = OpenMeteoClient.fetchCurrentWeather(lat, lng) ?: return@launch
+            val yandexKey = repository.getProfile().yandexWeatherApiKey
+            val snap = WeatherRepository.fetchWeather(lat, lng, yandexKey) ?: return@launch
             engine.setWeather(snap)
             _telemetry.value = engine.snapshot()
         }

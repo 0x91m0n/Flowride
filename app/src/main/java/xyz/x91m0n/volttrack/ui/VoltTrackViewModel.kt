@@ -3,6 +3,7 @@ package xyz.x91m0n.volttrack.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.toArgb
 import xyz.x91m0n.volttrack.VoltTrackApp
@@ -30,6 +32,7 @@ import xyz.x91m0n.volttrack.domain.RideAnalyticsSummary
 import xyz.x91m0n.volttrack.domain.RideExporter
 import xyz.x91m0n.volttrack.domain.RideShareCardGenerator
 import xyz.x91m0n.volttrack.domain.SeasonalHelper
+import xyz.x91m0n.volttrack.domain.SolarTimeHelper
 import xyz.x91m0n.volttrack.domain.VoltBackupManager
 import xyz.x91m0n.volttrack.domain.YearWrappedCardGenerator
 import xyz.x91m0n.volttrack.domain.model.AppTab
@@ -42,9 +45,18 @@ import xyz.x91m0n.volttrack.map.MapPrivacyZoneCircle
 import xyz.x91m0n.volttrack.map.MapStyleOption
 import xyz.x91m0n.volttrack.map.OfflineMapUiState
 import xyz.x91m0n.volttrack.map.RiderMarkerStyle
+import xyz.x91m0n.volttrack.map.SpeedGradientBuilder
+import xyz.x91m0n.volttrack.BuildConfig
 import xyz.x91m0n.volttrack.media.NowPlayingState
+import xyz.x91m0n.volttrack.network.GeoSearchResult
+import xyz.x91m0n.volttrack.network.GitHubReleaseInfo
+import xyz.x91m0n.volttrack.network.GitHubUpdateChecker
+import xyz.x91m0n.volttrack.network.InstallLaunchResult
 import xyz.x91m0n.volttrack.network.OsrmMapMatcher
+import xyz.x91m0n.volttrack.network.OsrmRoutePlanner
+import xyz.x91m0n.volttrack.network.PlannedRoute
 import xyz.x91m0n.volttrack.network.RoadMatchResult
+import xyz.x91m0n.volttrack.network.UpdateCheckResult
 import xyz.x91m0n.volttrack.network.WebhookWorker
 import xyz.x91m0n.volttrack.tracking.SessionEvent
 import xyz.x91m0n.volttrack.ui.components.DashStyle
@@ -63,6 +75,12 @@ data class VoltTrackUiState(
     val cameraMode: CameraMode = CameraMode.FOLLOW,
     val recenterNonce: Int = 0,
     val isDashMode: Boolean = false,
+    val isDragModeOpen: Boolean = false,
+    val autoUpdateEnabled: Boolean = true,
+    val isCheckingUpdate: Boolean = false,
+    val availableUpdate: GitHubReleaseInfo? = null,
+    val updateDownloadProgress: Int? = null,
+    val updateStatusText: String? = null,
     val sheetDetent: SheetDetent = SheetDetent.PEEK,
     val isMusicPlayerExpanded: Boolean = false,
     val selectedTab: AppTab = AppTab.TELEMETRY,
@@ -77,9 +95,20 @@ data class VoltTrackUiState(
     val showHeatmap: Boolean = false,
     val heatmapTracks: List<List<LiveTrackPoint>> = emptyList(),
     val pinnedHudActions: Set<HudAction> = emptySet(),
-    val riderMarkerStyle: RiderMarkerStyle = RiderMarkerStyle.SCOOTER,
+    val riderMarkerStyle: RiderMarkerStyle = RiderMarkerStyle.ARROW,
     val customMarkerNonce: Int = 0,
+    val is3dTiltActive: Boolean = false,
     val tilt3dNonce: Int = 0,
+    val yandexTrafficLevel: Int? = null,
+    val solarStatusLabel: String = "",
+    val isRouteSearchOpen: Boolean = false,
+    val pendingLongPressTarget: Pair<Double, Double>? = null,
+    val routeSearchQuery: String = "",
+    val routeSearchResults: List<GeoSearchResult> = emptyList(),
+    val isSearchingPlaces: Boolean = false,
+    val isBuildingRoute: Boolean = false,
+    val activeNavRoute: PlannedRoute? = null,
+    val activeNavStepIndex: Int = 0,
     val isWeatherDetailOpen: Boolean = false,
     val isYearWrappedOpen: Boolean = false,
     val wrappedYear: Int = SeasonalHelper.wrappedTargetYearNow(),
@@ -157,9 +186,24 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
     private val _commands = MutableSharedFlow<UiCommand>(extraBufferCapacity = 8)
     val commands: SharedFlow<UiCommand> = _commands.asSharedFlow()
 
+    private val daylightTick = MutableStateFlow(System.currentTimeMillis())
+
     init {
         offlineMapManager.refreshRegions()
         refreshWatchIntegrations()
+
+        val autoCheck = GitHubUpdateChecker.isAutoCheckEnabled(app)
+        _uiState.update { it.copy(autoUpdateEnabled = autoCheck) }
+        if (GitHubUpdateChecker.shouldRunDailyAutoCheck(app)) {
+            checkForUpdates(manual = false)
+        }
+
+        viewModelScope.launch {
+            while (isActive) {
+                delay(60_000L)
+                daylightTick.value = System.currentTimeMillis()
+            }
+        }
 
         viewModelScope.launch {
             val pending = coordinator.findUnfinishedRide()
@@ -181,19 +225,62 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
 
         viewModelScope.launch {
             combine(
-                coordinator.telemetry,
-                repo.profileFlow,
-                repo.ridesFlow,
-                repo.maintenanceItemsFlow,
-                repo.privacyZonesFlow
-            ) { telemetry, profile, rides, maintenance, zones ->
+                combine(
+                    coordinator.telemetry,
+                    repo.profileFlow,
+                    repo.ridesFlow,
+                    repo.maintenanceItemsFlow,
+                    repo.privacyZonesFlow
+                ) { telemetry, profile, rides, maintenance, zones ->
+                    Triple(Pair(telemetry, profile), Pair(rides, maintenance), zones)
+                },
+                daylightTick
+            ) { bundle, nowMs ->
+                val telemetry = bundle.first.first
+                val profile = bundle.first.second
+                val rides = bundle.second.first
+                val maintenance = bundle.second.second
+                val zones = bundle.third
+
                 val avgWhPerKm = BatteryCalculator.averageHistoricalWhPerKm(rides)
                 val activeV = telemetry.startVoltage ?: profile.lastKnownVoltage
                 val rangeKm = BatteryCalculator.estimateRemainingRangeKm(activeV, profile, avgWhPerKm)
+
+                val pos = telemetry.currentPosition
+                val lat = pos?.latitude ?: _uiState.value.mapCenterLat
+                val lng = pos?.longitude ?: _uiState.value.mapCenterLng
+                val solar = SolarTimeHelper.computeSolarInfo(lat, lng, nowMs)
+                val effectiveMapStyle = if (profile.autoMapDayNight) {
+                    MapStyleOption.fromId(if (solar.isDaylight) profile.dayMapStyleId else profile.nightMapStyleId)
+                } else {
+                    MapStyleOption.fromId(profile.mapStyleId)
+                }
+                val solarLabel = if (solar.isDaylight) {
+                    "Сейчас: день · закат ${solar.sunsetLabel} (восход ${solar.sunriseLabel})"
+                } else {
+                    "Сейчас: ночь · восход ${solar.sunriseLabel} (закат ${solar.sunsetLabel})"
+                }
+
+                // Auto-advance lightweight navigator step when rider approaches next maneuver point
+                var nextNavStep = _uiState.value.activeNavStepIndex
+                val activeRoute = _uiState.value.activeNavRoute
+                if (activeRoute != null && pos != null && nextNavStep < activeRoute.steps.lastIndex) {
+                    val targetStep = activeRoute.steps[nextNavStep + 1]
+                    val distToNext = SpeedGradientBuilder.haversineMeters(
+                        pos.latitude, pos.longitude,
+                        targetStep.maneuverLat, targetStep.maneuverLng
+                    )
+                    if (distToNext < 25.0) {
+                        nextNavStep += 1
+                    }
+                }
+
                 _uiState.value.copy(
                     telemetry = telemetry,
                     profile = profile,
-                    mapStyle = MapStyleOption.fromId(profile.mapStyleId),
+                    mapStyle = effectiveMapStyle,
+                    solarStatusLabel = solarLabel,
+                    activeNavStepIndex = nextNavStep,
                     themePreset = AppThemePreset.fromId(profile.themeId),
                     dashStyle = DashStyle.fromId(profile.dashStyleId),
                     pinnedHudActions = HudAction.parsePinned(profile.pinnedHudActions),
@@ -549,24 +636,192 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             repo.updateProfile { it.copy(enable3dBuildings = enabled) }
         }
-        _uiState.update { it.copy(tilt3dNonce = it.tilt3dNonce + 1) }
+        _uiState.update { it.copy(is3dTiltActive = enabled, tilt3dNonce = it.tilt3dNonce + 1) }
+    }
+
+    fun toggle3dTilt() {
+        _uiState.update { st ->
+            val next = !st.is3dTiltActive
+            st.copy(is3dTiltActive = next, tilt3dNonce = st.tilt3dNonce + 1)
+        }
+    }
+
+    fun onTiltChangedFromMap(tilted: Boolean) {
+        _uiState.update { st ->
+            if (st.is3dTiltActive != tilted) st.copy(is3dTiltActive = tilted) else st
+        }
+    }
+
+    fun toggleAutoMapDayNight(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(autoMapDayNight = enabled) }
+        }
+        daylightTick.value = System.currentTimeMillis()
+    }
+
+    fun setDayMapStyle(option: MapStyleOption) {
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(dayMapStyleId = option.id) }
+        }
+    }
+
+    fun setNightMapStyle(option: MapStyleOption) {
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(nightMapStyleId = option.id) }
+        }
+    }
+
+    fun toggleCompactPinnedHud(compact: Boolean) {
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(compactPinnedHud = compact) }
+        }
     }
 
     fun toggleTrafficLayer(enabled: Boolean) {
+        val profile = _uiState.value.profile
+        if (enabled && profile.mapEngineId == "maplibre" && profile.yandexMapKitApiKey.isNotBlank()) {
+            viewModelScope.launch {
+                repo.updateProfile { it.copy(mapEngineId = "yandex", showTrafficLayer = true) }
+            }
+            _commands.tryEmit(UiCommand.ShowMessage("Включены Яндекс Карты с живыми пробками"))
+            return
+        }
         viewModelScope.launch {
             repo.updateProfile { it.copy(showTrafficLayer = enabled) }
         }
-        if (enabled && _uiState.value.profile.tomtomApiKey.isBlank()) {
+        if (enabled && profile.mapEngineId == "maplibre") {
             _commands.tryEmit(
-                UiCommand.ShowMessage("Подсвечены магистрали OSM. Для живых пробок укажите TomTom ключ в Настройках.")
+                UiCommand.ShowMessage("Показаны магистрали OSM. Для живых пробок РФ включите «Яндекс Карты» в Настройках.")
             )
         }
     }
 
-    fun saveTomTomApiKey(key: String) {
-        viewModelScope.launch {
-            repo.updateProfile { it.copy(tomtomApiKey = key.trim()) }
+    fun setMapEngine(engineId: String) {
+        val profile = _uiState.value.profile
+        if (engineId == "yandex" && profile.yandexMapKitApiKey.isBlank()) {
+            _commands.tryEmit(UiCommand.ShowMessage("Вставьте бесплатный ключ Yandex MapKit API в Настройках"))
+            return
         }
+        viewModelScope.launch {
+            repo.updateProfile {
+                it.copy(
+                    mapEngineId = engineId,
+                    showTrafficLayer = if (engineId == "yandex") true else it.showTrafficLayer
+                )
+            }
+        }
+        if (engineId == "maplibre") {
+            _uiState.update { it.copy(yandexTrafficLevel = null) }
+        }
+    }
+
+    fun saveYandexMapKitApiKey(key: String) {
+        val clean = key.trim()
+        viewModelScope.launch {
+            repo.updateProfile {
+                it.copy(
+                    yandexMapKitApiKey = clean,
+                    mapEngineId = if (clean.isNotEmpty()) "yandex" else "maplibre",
+                    showTrafficLayer = if (clean.isNotEmpty()) true else it.showTrafficLayer
+                )
+            }
+        }
+        if (clean.isEmpty()) {
+            _uiState.update { it.copy(yandexTrafficLevel = null) }
+        }
+    }
+
+    fun onYandexTrafficLevelChanged(level: Int?) {
+        _uiState.update { st ->
+            if (st.yandexTrafficLevel != level) st.copy(yandexTrafficLevel = level) else st
+        }
+    }
+
+    fun fallbackToMapLibre(reason: String) {
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(mapEngineId = "maplibre") }
+        }
+        _uiState.update { it.copy(yandexTrafficLevel = null) }
+        _commands.tryEmit(UiCommand.ShowMessage(reason))
+    }
+
+    fun saveYandexWeatherApiKey(key: String) {
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(yandexWeatherApiKey = key.trim()) }
+        }
+        refreshWeatherNow()
+    }
+
+    fun setRouteSearchOpen(open: Boolean) {
+        _uiState.update {
+            it.copy(
+                isRouteSearchOpen = open,
+                pendingLongPressTarget = if (open) null else it.pendingLongPressTarget
+            )
+        }
+    }
+
+    fun updateRouteSearchQuery(query: String) {
+        _uiState.update { it.copy(routeSearchQuery = query) }
+    }
+
+    fun searchPlaces() {
+        val st = _uiState.value
+        val q = st.routeSearchQuery.trim()
+        if (q.length < 2) return
+        val pos = st.telemetry.currentPosition
+        val lat = pos?.latitude ?: st.mapCenterLat
+        val lng = pos?.longitude ?: st.mapCenterLng
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSearchingPlaces = true) }
+            val results = OsrmRoutePlanner.searchPlaces(q, lat, lng)
+            _uiState.update { it.copy(routeSearchResults = results, isSearchingPlaces = false) }
+            if (results.isEmpty()) {
+                _commands.tryEmit(UiCommand.ShowMessage("Ничего не найдено — попробуйте уточнить адрес"))
+            }
+        }
+    }
+
+    fun onMapLongClick(lat: Double, lng: Double) {
+        if (_uiState.value.isPickingPrivacyZone) return
+        _uiState.update { it.copy(pendingLongPressTarget = lat to lng) }
+    }
+
+    fun dismissLongPressTarget() {
+        _uiState.update { it.copy(pendingLongPressTarget = null) }
+    }
+
+    fun buildRouteTo(destLat: Double, destLng: Double, label: String) {
+        val st = _uiState.value
+        val pos = st.telemetry.currentPosition
+        val fromLat = pos?.latitude ?: st.mapCenterLat
+        val fromLng = pos?.longitude ?: st.mapCenterLng
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBuildingRoute = true,
+                    isRouteSearchOpen = false,
+                    pendingLongPressTarget = null
+                )
+            }
+            val result = OsrmRoutePlanner.buildRoute(fromLat, fromLng, destLat, destLng, label)
+            result.onSuccess { route ->
+                _uiState.update {
+                    it.copy(
+                        isBuildingRoute = false,
+                        activeNavRoute = route,
+                        activeNavStepIndex = 0
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBuildingRoute = false) }
+                _commands.tryEmit(UiCommand.ShowMessage("Ошибка маршрута: ${err.localizedMessage ?: "нет связи"}"))
+            }
+        }
+    }
+
+    fun clearActiveRoute() {
+        _uiState.update { it.copy(activeNavRoute = null, activeNavStepIndex = 0) }
     }
 
     fun toggleFestiveSnow(enabled: Boolean) {
@@ -724,21 +979,117 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(isDashMode = enabled) }
     }
 
+    fun setDragModeOpen(open: Boolean) {
+        _uiState.update { it.copy(isDragModeOpen = open) }
+    }
+
+    fun toggleAutoUpdate(enabled: Boolean) {
+        GitHubUpdateChecker.setAutoCheckEnabled(app, enabled)
+        _uiState.update { it.copy(autoUpdateEnabled = enabled) }
+    }
+
+    fun dismissAvailableUpdate() {
+        _uiState.update { it.copy(availableUpdate = null) }
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (_uiState.value.isCheckingUpdate) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isCheckingUpdate = true,
+                    updateStatusText = if (manual) "Проверяем релизы на GitHub…" else it.updateStatusText
+                )
+            }
+            when (val res = GitHubUpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    GitHubUpdateChecker.markCheckedNow(app)
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = res.info,
+                            updateStatusText = "Доступна новая версия ${res.info.tagName}"
+                        )
+                    }
+                    if (manual) {
+                        _commands.tryEmit(UiCommand.ShowMessage("Найдено обновление ${res.info.tagName}"))
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    GitHubUpdateChecker.markCheckedNow(app)
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = null,
+                            updateStatusText = "Установлена актуальная версия v${res.currentVersion}"
+                        )
+                    }
+                    if (manual) {
+                        _commands.tryEmit(UiCommand.ShowMessage("У вас последняя версия"))
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            updateStatusText = if (manual) "Ошибка проверки: ${res.message}" else it.updateStatusText
+                        )
+                    }
+                    if (manual) {
+                        _commands.tryEmit(UiCommand.ShowMessage("Не удалось проверить обновления: ${res.message}"))
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val info = _uiState.value.availableUpdate ?: return
+        if (_uiState.value.updateDownloadProgress != null) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(updateDownloadProgress = 0, updateStatusText = "Скачиваем ${info.tagName}…") }
+            val result = GitHubUpdateChecker.downloadApk(app, info.apkDownloadUrl) { pct ->
+                _uiState.update { it.copy(updateDownloadProgress = pct) }
+            }
+            result.onSuccess { file ->
+                _uiState.update { it.copy(updateDownloadProgress = null, updateStatusText = "Готово к установке ${info.tagName}") }
+                when (val installRes = GitHubUpdateChecker.installApk(app, file)) {
+                    InstallLaunchResult.Launched -> Unit
+                    InstallLaunchResult.NeedsUnknownSourcesPermission ->
+                        _commands.tryEmit(UiCommand.ShowMessage("Разрешите установку для Flowride и нажмите «Обновить» снова"))
+                    is InstallLaunchResult.Error ->
+                        _commands.tryEmit(UiCommand.ShowMessage(installRes.message))
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        updateDownloadProgress = null,
+                        updateStatusText = "Ошибка загрузки: ${err.localizedMessage ?: "неизвестно"}"
+                    )
+                }
+                _commands.tryEmit(UiCommand.ShowMessage("Ошибка скачивания обновления"))
+            }
+        }
+    }
+
     fun setSheetDetent(detent: SheetDetent) {
         _uiState.update { it.copy(sheetDetent = detent) }
     }
 
     fun selectTab(tab: AppTab) {
         _uiState.update {
-            val nextDetent = if (it.sheetDetent == SheetDetent.PEEK) SheetDetent.HALF else it.sheetDetent
+            val nextDetent = when {
+                tab == AppTab.SETTINGS -> SheetDetent.FULL
+                it.sheetDetent == SheetDetent.PEEK -> SheetDetent.HALF
+                else -> it.sheetDetent
+            }
             it.copy(selectedTab = tab, sheetDetent = nextDetent)
         }
     }
 
     fun openSettings() {
         _uiState.update {
-            val nextDetent = if (it.sheetDetent == SheetDetent.PEEK) SheetDetent.HALF else it.sheetDetent
-            it.copy(selectedTab = AppTab.SETTINGS, sheetDetent = nextDetent)
+            it.copy(selectedTab = AppTab.SETTINGS, sheetDetent = SheetDetent.FULL)
         }
     }
 

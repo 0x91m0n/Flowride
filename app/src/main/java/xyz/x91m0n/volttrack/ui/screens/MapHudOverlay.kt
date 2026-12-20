@@ -31,26 +31,32 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GpsNotFixed
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Route
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Thermostat
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Traffic
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.TurnRight
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,17 +64,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import xyz.x91m0n.volttrack.domain.Formatters
 import xyz.x91m0n.volttrack.domain.RoadSafetyAnalyzer
 import xyz.x91m0n.volttrack.domain.RoadSurfaceLevel
 import xyz.x91m0n.volttrack.domain.model.CameraMode
 import xyz.x91m0n.volttrack.domain.model.LiveTelemetryState
 import xyz.x91m0n.volttrack.domain.model.TrackingStatus
+import xyz.x91m0n.volttrack.network.GeoSearchResult
+import xyz.x91m0n.volttrack.network.PlannedRoute
 import xyz.x91m0n.volttrack.ui.theme.LocalVoltPalette
+import xyz.x91m0n.volttrack.ui.theme.OledActionButton
 import xyz.x91m0n.volttrack.ui.theme.OledCapsule
 import xyz.x91m0n.volttrack.ui.theme.OledIconCircleButton
 import xyz.x91m0n.volttrack.ui.theme.TnumText
 import xyz.x91m0n.volttrack.ui.theme.VoltTypography
+import java.util.Locale
 
 enum class HudAction(val id: String, val label: String) {
     CAMERA("camera", "Режим камеры"),
@@ -76,6 +87,7 @@ enum class HudAction(val id: String, val label: String) {
     HEATMAP("heatmap", "Теплокарта"),
     BUILDINGS_3D("buildings_3d", "3D-здания"),
     TRAFFIC("traffic", "Пробки"),
+    NAVIGATOR("navigator", "Навигатор"),
     WRAPPED("wrapped", "Итоги года");
 
     companion object {
@@ -108,23 +120,47 @@ fun MapHudOverlay(
     showBatteryMetrics: Boolean,
     debugModeEnabled: Boolean,
     pinnedHudActions: Set<HudAction>,
+    compactPinnedHud: Boolean,
+    menuExpanded: Boolean,
     showHeatmap: Boolean,
     enable3dBuildings: Boolean,
+    is3dTiltActive: Boolean,
     showTrafficLayer: Boolean,
+    mapEngineId: String = "maplibre",
+    hasYandexMapKitKey: Boolean = false,
+    yandexTrafficLevel: Int? = null,
     showSeasonalWrappedPill: Boolean,
     wrappedYear: Int,
     gpxGuideName: String?,
     isInspectingRide: Boolean,
+    activeNavRoute: PlannedRoute?,
+    activeNavStepIndex: Int,
+    isRouteSearchOpen: Boolean,
+    routeSearchQuery: String,
+    routeSearchResults: List<GeoSearchResult>,
+    isSearchingPlaces: Boolean,
+    isBuildingRoute: Boolean,
+    onMenuExpandedChange: (Boolean) -> Unit,
     onCycleCameraMode: () -> Unit,
     onRecenter: () -> Unit,
     onToggleHeatmap: () -> Unit,
     onToggle3dBuildings: () -> Unit,
+    onToggle3dTilt: () -> Unit,
     onToggleTrafficLayer: () -> Unit,
+    onToggleMapEngine: () -> Unit = {},
+    onToggleCompactPinnedHud: (Boolean) -> Unit,
     onTogglePinHudAction: (HudAction) -> Unit,
+    onOpenNavigator: () -> Unit,
+    onCloseNavigator: () -> Unit,
+    onRouteSearchQueryChange: (String) -> Unit,
+    onSearchPlaces: () -> Unit,
+    onSelectSearchResult: (GeoSearchResult) -> Unit,
+    onClearActiveRoute: () -> Unit,
     onOpenWeatherDetail: () -> Unit,
     onOpenYearWrapped: () -> Unit,
     onClearGpxGuide: () -> Unit,
     onOpenDashMode: () -> Unit,
+    onOpenDragMode: () -> Unit = {},
     onToggleMockRide: () -> Unit,
     onOpenBatteryModal: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -132,7 +168,6 @@ fun MapHudOverlay(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalVoltPalette.current
-    var menuExpanded by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -260,11 +295,135 @@ fun MapHudOverlay(
                 icon = Icons.Rounded.Settings,
                 contentDescription = "Настройки",
                 onClick = {
-                    menuExpanded = false
+                    onMenuExpandedChange(false)
                     onOpenSettings()
                 },
                 size = 38.dp
             )
+        }
+
+        // Active Navigator turn-by-turn compact banner
+        if (activeNavRoute != null && !isInspectingRide && !isRouteSearchOpen) {
+            val step = activeNavRoute.steps.getOrNull(activeNavStepIndex)
+            val distKm = activeNavRoute.totalDistanceMeters / 1000.0
+            val etaMin = (activeNavRoute.estimatedDurationSec / 60).coerceAtLeast(1)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 50.dp, end = 56.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.surface.copy(alpha = 0.94f))
+                    .border(1.dp, palette.elevation.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Rounded.TurnRight, null, tint = palette.elevation, modifier = Modifier.size(22.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = step?.instructionRu ?: activeNavRoute.destinationLabel,
+                        style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold),
+                        color = palette.textPrimary,
+                        maxLines = 2
+                    )
+                    TnumText(
+                        text = String.format(Locale.US, "%.1f км · ~%d мин · %s", distKm, etaMin, activeNavRoute.destinationLabel),
+                        style = VoltTypography.labelMicro,
+                        color = palette.textSecondary,
+                        maxLines = 1
+                    )
+                }
+                IconButton(onClick = onClearActiveRoute, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.Close, "Сбросить маршрут", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        // Lightweight place search overlay
+        AnimatedVisibility(
+            visible = isRouteSearchOpen && !isInspectingRide,
+            enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
+            exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 52.dp)
+                .fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(palette.surface.copy(alpha = 0.97f))
+                    .border(1.dp, palette.border, RoundedCornerShape(18.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("НАВИГАТОР (A → Б)", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                    IconButton(onClick = onCloseNavigator, modifier = Modifier.size(26.dp)) {
+                        Icon(Icons.Rounded.Close, "Закрыть", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = routeSearchQuery,
+                        onValueChange = onRouteSearchQueryChange,
+                        placeholder = { Text("Адрес или место…", fontSize = 13.sp) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = palette.accent,
+                            unfocusedBorderColor = palette.border
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OledActionButton(
+                        text = "",
+                        icon = Icons.Rounded.Search,
+                        onClick = onSearchPlaces,
+                        minHeight = 48.dp,
+                        modifier = Modifier.width(52.dp)
+                    )
+                }
+                if (isSearchingPlaces || isBuildingRoute) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+                        Text(
+                            if (isBuildingRoute) "Строим маршрут…" else "Поиск…",
+                            style = VoltTypography.labelMicro,
+                            color = palette.textSecondary
+                        )
+                    }
+                }
+                routeSearchResults.forEach { res ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.surfaceElevated)
+                            .clickable { onSelectSearchResult(res) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Route, null, tint = palette.elevation, modifier = Modifier.size(16.dp))
+                        Text(res.displayName, style = VoltTypography.compactMetric, color = palette.textPrimary, maxLines = 2)
+                    }
+                }
+                Text(
+                    text = "Или удерживайте палец на карте, чтобы построить маршрут в любую точку.",
+                    style = VoltTypography.labelMicro,
+                    color = palette.textSecondary.copy(alpha = 0.75f)
+                )
+            }
         }
 
         // Banner if inspecting a historical ride
@@ -294,9 +453,9 @@ fun MapHudOverlay(
             }
         }
 
-        // Clean right rail: single collapsible Menu button + ONLY user-pinned quick buttons
-        if (!isInspectingRide) {
-            val anyActiveOverlay = showHeatmap || showTrafficLayer
+        // Clean right rail: Menu button + 1-tap 2D/3D Tilt button + ONLY user-pinned quick buttons
+        if (!isInspectingRide && !isRouteSearchOpen) {
+            val anyActiveOverlay = showHeatmap || showTrafficLayer || activeNavRoute != null
             val isMockActive = telemetry.isMockMode && telemetry.status != TrackingStatus.IDLE
 
             Column(
@@ -310,158 +469,54 @@ fun MapHudOverlay(
                 OledIconCircleButton(
                     icon = if (menuExpanded) Icons.Rounded.Close else Icons.Rounded.Tune,
                     contentDescription = if (menuExpanded) "Закрыть меню" else "Инструменты карты",
-                    onClick = { menuExpanded = !menuExpanded },
+                    onClick = { onMenuExpandedChange(!menuExpanded) },
                     size = 42.dp,
                     iconTint = if (menuExpanded || anyActiveOverlay) palette.accent else palette.textPrimary,
                     borderColor = if (menuExpanded || anyActiveOverlay) palette.accent.copy(alpha = 0.7f) else palette.border
                 )
 
-                // Dropdown card with all actions + 1-tap Pin to HUD
-                AnimatedVisibility(
-                    visible = menuExpanded,
-                    enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
-                    exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top)
-                ) {
-                    Column(
+                // Effortless 1-tap 2D / 3D camera tilt toggle
+                if (!menuExpanded) {
+                    Box(
                         modifier = Modifier
-                            .width(244.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(palette.surface.copy(alpha = 0.96f))
-                            .border(1.dp, palette.border, RoundedCornerShape(18.dp))
-                            .padding(vertical = 8.dp)
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(palette.surface.copy(alpha = 0.90f))
+                            .border(
+                                width = 1.dp,
+                                color = if (is3dTiltActive) palette.accent.copy(alpha = 0.8f) else palette.border,
+                                shape = CircleShape
+                            )
+                            .clickable(onClick = onToggle3dTilt),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "ИНСТРУМЕНТЫ КАРТЫ",
-                            style = VoltTypography.labelMicro,
-                            color = palette.textSecondary,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                            text = if (is3dTiltActive) "3D" else "2D",
+                            style = VoltTypography.labelMicro.copy(fontWeight = FontWeight.ExtraBold, fontSize = 11.sp),
+                            color = if (is3dTiltActive) palette.accent else palette.textPrimary
                         )
-                        Text(
-                            text = "Нажмите 📌 чтобы вынести на экран",
-                            style = VoltTypography.labelMicro,
-                            color = palette.textSecondary.copy(alpha = 0.7f),
-                            modifier = Modifier.padding(horizontal = 14.dp).padding(bottom = 6.dp)
-                        )
-
-                        HudMenuRow(
-                            icon = when (cameraMode) {
-                                CameraMode.FREE -> Icons.Rounded.Explore
-                                CameraMode.FOLLOW -> Icons.Rounded.MyLocation
-                                CameraMode.COURSE_UP -> Icons.Rounded.Navigation
-                            },
-                            label = "Камера: ${cameraMode.label}",
-                            active = cameraMode != CameraMode.FREE,
-                            activeColor = palette.accent,
-                            pinned = HudAction.CAMERA in pinnedHudActions,
-                            onClick = onCycleCameraMode,
-                            onTogglePin = { onTogglePinHudAction(HudAction.CAMERA) }
-                        )
-                        HudMenuRow(
-                            icon = Icons.Rounded.Speed,
-                            label = "Приборка",
-                            active = false,
-                            activeColor = palette.accent,
-                            pinned = HudAction.DASH in pinnedHudActions,
-                            onClick = {
-                                menuExpanded = false
-                                onOpenDashMode()
-                            },
-                            onTogglePin = { onTogglePinHudAction(HudAction.DASH) }
-                        )
-                        HudMenuRow(
-                            icon = Icons.Rounded.Layers,
-                            label = "Теплокарта",
-                            active = showHeatmap,
-                            activeColor = palette.accent,
-                            pinned = HudAction.HEATMAP in pinnedHudActions,
-                            onClick = onToggleHeatmap,
-                            onTogglePin = { onTogglePinHudAction(HudAction.HEATMAP) }
-                        )
-                        HudMenuRow(
-                            icon = Icons.Rounded.ViewInAr,
-                            label = "3D-здания",
-                            active = enable3dBuildings,
-                            activeColor = palette.accent,
-                            pinned = HudAction.BUILDINGS_3D in pinnedHudActions,
-                            onClick = onToggle3dBuildings,
-                            onTogglePin = { onTogglePinHudAction(HudAction.BUILDINGS_3D) }
-                        )
-                        HudMenuRow(
-                            icon = Icons.Rounded.Traffic,
-                            label = "Пробки",
-                            active = showTrafficLayer,
-                            activeColor = palette.warning,
-                            pinned = HudAction.TRAFFIC in pinnedHudActions,
-                            onClick = onToggleTrafficLayer,
-                            onTogglePin = { onTogglePinHudAction(HudAction.TRAFFIC) }
-                        )
-                        if (showSeasonalWrappedPill) {
-                            HudMenuRow(
-                                icon = Icons.Rounded.AutoAwesome,
-                                label = "Итоги $wrappedYear",
-                                active = true,
-                                activeColor = palette.accent,
-                                pinned = HudAction.WRAPPED in pinnedHudActions,
-                                onClick = {
-                                    menuExpanded = false
-                                    onOpenYearWrapped()
-                                },
-                                onTogglePin = { onTogglePinHudAction(HudAction.WRAPPED) }
-                            )
-                        }
-
-                        if (debugModeEnabled || isMockActive) {
-                            HorizontalDivider(
-                                thickness = 1.dp,
-                                color = palette.border,
-                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 12.dp)
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        menuExpanded = false
-                                        onToggleMockRide()
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isMockActive) Icons.Rounded.StopCircle else Icons.Rounded.PlayCircleOutline,
-                                    contentDescription = "Тест-заезд",
-                                    tint = if (isMockActive) palette.danger else palette.accent,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = if (isMockActive) "Остановить тест-заезд" else "Тест-заезд (Debug)",
-                                    style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (isMockActive) palette.danger else palette.accent
-                                )
-                            }
-                        }
                     }
                 }
 
-                // When menu is closed, show ONLY buttons pinned by the user!
+                // Dropdown card is now rendered as a spacious wide floating overlay below!
+
+                // When menu is closed, show ONLY buttons pinned by the user (icon-only if compactPinnedHud!)
                 if (!menuExpanded) {
                     if (HudAction.CAMERA in pinnedHudActions) {
-                        OledCapsule(
-                            onClick = onCycleCameraMode,
-                            borderColor = if (cameraMode == CameraMode.FREE) palette.border else palette.accent.copy(alpha = 0.65f)
-                        ) {
-                            Icon(
-                                imageVector = when (cameraMode) {
-                                    CameraMode.FREE -> Icons.Rounded.Explore
-                                    CameraMode.FOLLOW -> Icons.Rounded.MyLocation
-                                    CameraMode.COURSE_UP -> Icons.Rounded.Navigation
-                                },
-                                contentDescription = "Режим камеры",
-                                tint = if (cameraMode == CameraMode.FREE) palette.textSecondary else palette.accent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(cameraMode.label, style = VoltTypography.compactMetric, color = palette.textPrimary)
+                        val camIcon = when (cameraMode) {
+                            CameraMode.FREE -> Icons.Rounded.Explore
+                            CameraMode.FOLLOW -> Icons.Rounded.MyLocation
+                            CameraMode.COURSE_UP -> Icons.Rounded.Navigation
                         }
+                        val camActive = cameraMode != CameraMode.FREE
+                        PinnedHudButton(
+                            compact = compactPinnedHud,
+                            icon = camIcon,
+                            label = cameraMode.label,
+                            active = camActive,
+                            activeColor = palette.accent,
+                            onClick = onCycleCameraMode
+                        )
                     }
 
                     if (cameraMode == CameraMode.FREE) {
@@ -476,50 +531,79 @@ fun MapHudOverlay(
                     }
 
                     if (HudAction.DASH in pinnedHudActions) {
-                        OledCapsule(onClick = onOpenDashMode) {
-                            Icon(Icons.Rounded.Speed, "Приборка", tint = palette.accent, modifier = Modifier.size(16.dp))
-                            Text("Приборка", style = VoltTypography.compactMetric, color = palette.textPrimary)
-                        }
+                        PinnedHudButton(
+                            compact = compactPinnedHud,
+                            icon = Icons.Rounded.Speed,
+                            label = "Приборка",
+                            active = false,
+                            activeColor = palette.accent,
+                            onClick = onOpenDashMode
+                        )
                     }
 
                     if (HudAction.HEATMAP in pinnedHudActions) {
-                        OledCapsule(
-                            onClick = onToggleHeatmap,
-                            borderColor = if (showHeatmap) palette.accent.copy(alpha = 0.75f) else palette.border
-                        ) {
-                            Icon(Icons.Rounded.Layers, "Теплокарта", tint = if (showHeatmap) palette.accent else palette.textSecondary, modifier = Modifier.size(16.dp))
-                            Text("Теплокарта", style = VoltTypography.compactMetric, color = if (showHeatmap) palette.accent else palette.textPrimary)
-                        }
+                        PinnedHudButton(
+                            compact = compactPinnedHud,
+                            icon = Icons.Rounded.Layers,
+                            label = "Теплокарта",
+                            active = showHeatmap,
+                            activeColor = palette.accent,
+                            onClick = onToggleHeatmap
+                        )
                     }
 
                     if (HudAction.BUILDINGS_3D in pinnedHudActions) {
-                        OledCapsule(
-                            onClick = onToggle3dBuildings,
-                            borderColor = if (enable3dBuildings) palette.accent.copy(alpha = 0.7f) else palette.border
-                        ) {
-                            Icon(Icons.Rounded.ViewInAr, "3D", tint = if (enable3dBuildings) palette.accent else palette.textSecondary, modifier = Modifier.size(15.dp))
-                            Text("3D", style = VoltTypography.compactMetric, color = if (enable3dBuildings) palette.accent else palette.textPrimary)
-                        }
+                        PinnedHudButton(
+                            compact = compactPinnedHud,
+                            icon = Icons.Rounded.ViewInAr,
+                            label = "3D",
+                            active = enable3dBuildings,
+                            activeColor = palette.accent,
+                            onClick = onToggle3dBuildings
+                        )
                     }
 
                     if (HudAction.TRAFFIC in pinnedHudActions) {
-                        OledCapsule(
-                            onClick = onToggleTrafficLayer,
-                            borderColor = if (showTrafficLayer) palette.warning.copy(alpha = 0.8f) else palette.border
-                        ) {
-                            Icon(Icons.Rounded.Traffic, "Пробки", tint = if (showTrafficLayer) palette.warning else palette.textSecondary, modifier = Modifier.size(15.dp))
-                            Text("Пробки", style = VoltTypography.compactMetric, color = if (showTrafficLayer) palette.warning else palette.textPrimary)
-                        }
+                        PinnedHudButton(
+                            compact = compactPinnedHud,
+                            icon = Icons.Rounded.Traffic,
+                            label = if (showTrafficLayer && yandexTrafficLevel != null) "$yandexTrafficLevel б." else "Пробки",
+                            active = showTrafficLayer,
+                            activeColor = palette.warning,
+                            onClick = onToggleTrafficLayer
+                        )
+                    }
+
+                    if (HudAction.NAVIGATOR in pinnedHudActions) {
+                        PinnedHudButton(
+                            compact = compactPinnedHud,
+                            icon = Icons.Rounded.Route,
+                            label = "Маршрут",
+                            active = activeNavRoute != null,
+                            activeColor = palette.elevation,
+                            onClick = onOpenNavigator
+                        )
                     }
 
                     if (showSeasonalWrappedPill && HudAction.WRAPPED in pinnedHudActions) {
-                        OledCapsule(
-                            onClick = onOpenYearWrapped,
-                            containerColor = palette.accent.copy(alpha = 0.18f),
-                            borderColor = palette.accent.copy(alpha = 0.8f)
-                        ) {
-                            Icon(Icons.Rounded.AutoAwesome, "Итоги", tint = palette.accent, modifier = Modifier.size(15.dp))
-                            Text("Итоги $wrappedYear", style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold), color = palette.accent)
+                        if (compactPinnedHud) {
+                            OledIconCircleButton(
+                                icon = Icons.Rounded.AutoAwesome,
+                                contentDescription = "Итоги $wrappedYear",
+                                onClick = onOpenYearWrapped,
+                                size = 42.dp,
+                                iconTint = palette.accent,
+                                borderColor = palette.accent.copy(alpha = 0.8f)
+                            )
+                        } else {
+                            OledCapsule(
+                                onClick = onOpenYearWrapped,
+                                containerColor = palette.accent.copy(alpha = 0.18f),
+                                borderColor = palette.accent.copy(alpha = 0.8f)
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, "Итоги", tint = palette.accent, modifier = Modifier.size(15.dp))
+                                Text("Итоги $wrappedYear", style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold), color = palette.accent)
+                            }
                         }
                     }
 
@@ -545,6 +629,332 @@ fun MapHudOverlay(
                     }
                 }
             }
+        }
+
+        // Spacious wide Quick-Controls panel with dimmed backdrop
+        if (!isInspectingRide && !isRouteSearchOpen && menuExpanded) {
+            val isMockActive = telemetry.isMockMode && telemetry.status != TrackingStatus.IDLE
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable { onMenuExpandedChange(false) }
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 56.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(palette.surface.copy(alpha = 0.98f))
+                    .border(1.dp, palette.border, RoundedCornerShape(24.dp))
+                    .clickable(enabled = false, onClick = {})
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "ИНСТРУМЕНТЫ КАРТЫ",
+                            style = VoltTypography.labelMicro.copy(fontWeight = FontWeight.Bold),
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = "Нажмите 📌 в углу плитки, чтобы вынести на экран",
+                            style = VoltTypography.labelMicro,
+                            color = palette.textSecondary
+                        )
+                    }
+                    IconButton(onClick = { onMenuExpandedChange(false) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Close, "Закрыть", tint = palette.textSecondary, modifier = Modifier.size(20.dp))
+                    }
+                }
+
+                // 2-column spacious interactive grid
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HudToolTile(
+                        icon = when (cameraMode) {
+                            CameraMode.FREE -> Icons.Rounded.Explore
+                            CameraMode.FOLLOW -> Icons.Rounded.MyLocation
+                            CameraMode.COURSE_UP -> Icons.Rounded.Navigation
+                        },
+                        title = "Камера",
+                        subtitle = cameraMode.label,
+                        active = cameraMode != CameraMode.FREE,
+                        activeColor = palette.accent,
+                        pinned = HudAction.CAMERA in pinnedHudActions,
+                        onClick = onCycleCameraMode,
+                        onTogglePin = { onTogglePinHudAction(HudAction.CAMERA) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    HudToolTile(
+                        icon = Icons.Rounded.Speed,
+                        title = "Приборка",
+                        subtitle = "Полный экран",
+                        active = false,
+                        activeColor = palette.accent,
+                        pinned = HudAction.DASH in pinnedHudActions,
+                        onClick = {
+                            onMenuExpandedChange(false)
+                            onOpenDashMode()
+                        },
+                        onTogglePin = { onTogglePinHudAction(HudAction.DASH) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HudToolTile(
+                        icon = Icons.Rounded.Layers,
+                        title = "Теплокарта",
+                        subtitle = if (showHeatmap) "Включена" else "Выключена",
+                        active = showHeatmap,
+                        activeColor = palette.accent,
+                        pinned = HudAction.HEATMAP in pinnedHudActions,
+                        onClick = onToggleHeatmap,
+                        onTogglePin = { onTogglePinHudAction(HudAction.HEATMAP) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    HudToolTile(
+                        icon = Icons.Rounded.ViewInAr,
+                        title = "3D-здания",
+                        subtitle = if (enable3dBuildings) "Включены" else "Выключены",
+                        active = enable3dBuildings,
+                        activeColor = palette.accent,
+                        pinned = HudAction.BUILDINGS_3D in pinnedHudActions,
+                        onClick = onToggle3dBuildings,
+                        onTogglePin = { onTogglePinHudAction(HudAction.BUILDINGS_3D) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HudToolTile(
+                        icon = Icons.Rounded.Traffic,
+                        title = "Пробки",
+                        subtitle = when {
+                            showTrafficLayer && yandexTrafficLevel != null -> "$yandexTrafficLevel б. (живые)"
+                            showTrafficLayer -> "Включены"
+                            else -> "Выключены"
+                        },
+                        active = showTrafficLayer,
+                        activeColor = palette.warning,
+                        pinned = HudAction.TRAFFIC in pinnedHudActions,
+                        onClick = onToggleTrafficLayer,
+                        onTogglePin = { onTogglePinHudAction(HudAction.TRAFFIC) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    HudToolTile(
+                        icon = Icons.Rounded.Route,
+                        title = "Навигатор",
+                        subtitle = if (activeNavRoute != null) "Маршрут активен" else "A → Б",
+                        active = activeNavRoute != null,
+                        activeColor = palette.elevation,
+                        pinned = HudAction.NAVIGATOR in pinnedHudActions,
+                        onClick = {
+                            onMenuExpandedChange(false)
+                            onOpenNavigator()
+                        },
+                        onTogglePin = { onTogglePinHudAction(HudAction.NAVIGATOR) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (showSeasonalWrappedPill) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HudToolTile(
+                            icon = Icons.Rounded.AutoAwesome,
+                            title = "Итоги $wrappedYear",
+                            subtitle = "Истории сезона",
+                            active = true,
+                            activeColor = palette.accent,
+                            pinned = HudAction.WRAPPED in pinnedHudActions,
+                            onClick = {
+                                onMenuExpandedChange(false)
+                                onOpenYearWrapped()
+                            },
+                            onTogglePin = { onTogglePinHudAction(HudAction.WRAPPED) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = palette.border)
+
+                // Utility strip: compact toggle, engine switch, hidden Drag Mode entry & Debug
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Только иконки на экране", style = VoltTypography.compactMetric, color = palette.textPrimary)
+                    Switch(
+                        checked = compactPinnedHud,
+                        onCheckedChange = onToggleCompactPinnedHud,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = palette.onAccent,
+                            checkedTrackColor = palette.accent
+                        )
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OledActionButton(
+                        text = "Драг-замер",
+                        icon = Icons.Rounded.Timer,
+                        containerColor = palette.surfaceElevated,
+                        contentColor = palette.textPrimary,
+                        borderColor = palette.border,
+                        onClick = {
+                            onMenuExpandedChange(false)
+                            onOpenDragMode()
+                        },
+                        modifier = Modifier.weight(1f),
+                        minHeight = 38.dp
+                    )
+                    if (hasYandexMapKitKey) {
+                        OledActionButton(
+                            text = if (mapEngineId == "yandex") "Яндекс" else "OSM 3D",
+                            icon = Icons.Rounded.Map,
+                            containerColor = palette.surfaceElevated,
+                            contentColor = palette.accent,
+                            borderColor = palette.accent.copy(alpha = 0.5f),
+                            onClick = {
+                                onMenuExpandedChange(false)
+                                onToggleMapEngine()
+                            },
+                            modifier = Modifier.weight(1f),
+                            minHeight = 38.dp
+                        )
+                    }
+                }
+
+                if (debugModeEnabled || isMockActive) {
+                    OledActionButton(
+                        text = if (isMockActive) "Остановить тест-заезд" else "Тест-заезд (Debug)",
+                        icon = if (isMockActive) Icons.Rounded.StopCircle else Icons.Rounded.PlayCircleOutline,
+                        containerColor = if (isMockActive) palette.danger else palette.surfaceElevated,
+                        contentColor = if (isMockActive) Color.White else palette.accent,
+                        borderColor = if (isMockActive) palette.danger else palette.accent.copy(alpha = 0.5f),
+                        onClick = {
+                            onMenuExpandedChange(false)
+                            onToggleMockRide()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        minHeight = 38.dp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HudToolTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    active: Boolean,
+    activeColor: Color,
+    pinned: Boolean,
+    onClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalVoltPalette.current
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (active) activeColor.copy(alpha = 0.14f) else palette.surfaceElevated)
+            .border(
+                width = 1.dp,
+                color = if (active) activeColor.copy(alpha = 0.65f) else palette.border,
+                shape = RoundedCornerShape(16.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = if (active) activeColor else palette.textSecondary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column {
+                    Text(
+                        text = title,
+                        style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold),
+                        color = if (active) palette.textPrimary else palette.textPrimary.copy(alpha = 0.9f),
+                        maxLines = 1
+                    )
+                    Text(
+                        text = subtitle,
+                        style = VoltTypography.labelMicro.copy(fontSize = 10.sp),
+                        color = if (active) activeColor else palette.textSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
+            IconButton(onClick = onTogglePin, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.PushPin,
+                    contentDescription = if (pinned) "Открепить" else "Закрепить на экране",
+                    tint = if (pinned) palette.accent else palette.textSecondary.copy(alpha = 0.38f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PinnedHudButton(
+    compact: Boolean,
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    activeColor: Color,
+    onClick: () -> Unit
+) {
+    val palette = LocalVoltPalette.current
+    if (compact) {
+        OledIconCircleButton(
+            icon = icon,
+            contentDescription = label,
+            onClick = onClick,
+            size = 42.dp,
+            iconTint = if (active) activeColor else palette.textPrimary,
+            borderColor = if (active) activeColor.copy(alpha = 0.8f) else palette.border
+        )
+    } else {
+        OledCapsule(
+            onClick = onClick,
+            borderColor = if (active) activeColor.copy(alpha = 0.75f) else palette.border
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (active) activeColor else palette.textSecondary,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = label,
+                style = VoltTypography.compactMetric,
+                color = if (active) activeColor else palette.textPrimary
+            )
         }
     }
 }

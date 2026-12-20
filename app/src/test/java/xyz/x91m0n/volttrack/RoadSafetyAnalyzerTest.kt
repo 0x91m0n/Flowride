@@ -11,7 +11,7 @@ import xyz.x91m0n.volttrack.domain.model.WeatherSnapshot
 class RoadSafetyAnalyzerTest {
 
     @Test
-    fun detectsBlackIceWhenFreezingRainOrNearDewPoint() {
+    fun detectsBlackIceWhenFreezingRainOrFreezeThaw() {
         val freezingRain = WeatherSnapshot(
             tempC = -1.0,
             windSpeedKmh = 10.0,
@@ -27,21 +27,46 @@ class RoadSafetyAnalyzerTest {
         assertTrue(res.batteryColdWarning)
         assertTrue(res.measuredFactors.contains("90%"))
         assertTrue(res.measuredFactors.contains("1.2"))
+        assertTrue(res.maintenanceNote.isNotBlank())
+
+        val freezeThaw = WeatherSnapshot(
+            tempC = -3.0,
+            windSpeedKmh = 8.0,
+            windDirectionDeg = 180.0,
+            weatherCode = 3,
+            label = "Пасмурно",
+            snowDepthCm = 5.0,
+            hadFreezeThaw24h = true
+        )
+        val ftRes = RoadSafetyAnalyzer.analyze(freezeThaw)
+        assertEquals(RoadSurfaceLevel.BLACK_ICE, ftRes.level)
+        assertTrue(ftRes.measuredFactors.contains("переход через 0°C"))
+        assertTrue(ftRes.measuredFactors.contains("покров 5 см"))
     }
 
     @Test
-    fun detectsSlipperyWinterAndDrySummerConditions() {
+    fun detectsSlipperyWinterWithSnowDepthAndDrySummerConditions() {
         val snow = WeatherSnapshot(
             tempC = -8.0,
             windSpeedKmh = 8.0,
             windDirectionDeg = 90.0,
-            weatherCode = 71,
-            label = "Снег",
-            snowfallCm = 0.5
+            weatherCode = 3,
+            label = "Пасмурно",
+            snowDepthCm = 6.0,
+            snowfall24hCm = 3.2
         )
         val snowRes = RoadSafetyAnalyzer.analyze(snow)
         assertEquals(RoadSurfaceLevel.SLIPPERY, snowRes.level)
-        assertTrue(snowRes.measuredFactors.contains("0.5"))
+        assertTrue(snowRes.summary.contains("6 см"))
+        assertTrue(snowRes.summary.contains("реагент"))
+        assertTrue(snowRes.measuredFactors.contains("+3.2 см"))
+        assertFalse(snowRes.tips.any { it.contains("обоими тормозами и рекуперацией") })
+        assertTrue(snowRes.tips.any { it.contains("отключите или минимизируйте рекуперацию") })
+
+        val deepFreeze = snow.copy(tempC = -20.0)
+        val deepFreezeRes = RoadSafetyAnalyzer.analyze(deepFreeze)
+        assertFalse(deepFreezeRes.tips.any { it.contains("обоими тормозами и рекуперацией") })
+        assertTrue(deepFreezeRes.tips.any { it.contains("отключите или минимизируйте рекуперацию") })
 
         val dry = WeatherSnapshot(
             tempC = 22.0,

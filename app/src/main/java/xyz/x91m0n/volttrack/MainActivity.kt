@@ -10,6 +10,7 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -24,11 +25,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Route
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -49,6 +60,7 @@ import xyz.x91m0n.volttrack.domain.Formatters
 import xyz.x91m0n.volttrack.domain.model.TrackingStatus
 import xyz.x91m0n.volttrack.map.RiderMarkerBitmaps
 import xyz.x91m0n.volttrack.map.ScooterMapView
+import xyz.x91m0n.volttrack.map.YandexScooterMapView
 import xyz.x91m0n.volttrack.ui.theme.LocalVoltPalette
 import xyz.x91m0n.volttrack.ui.theme.OledActionButton
 import xyz.x91m0n.volttrack.ui.theme.OledCard
@@ -57,6 +69,7 @@ import xyz.x91m0n.volttrack.ui.UiCommand
 import xyz.x91m0n.volttrack.ui.VoltTrackViewModel
 import xyz.x91m0n.volttrack.ui.components.SnowfallOverlay
 import xyz.x91m0n.volttrack.ui.screens.DashModeScreen
+import xyz.x91m0n.volttrack.ui.screens.DragModeScreen
 import xyz.x91m0n.volttrack.ui.screens.ExpandedMusicPlayerOverlay
 import xyz.x91m0n.volttrack.ui.screens.HistoryTabContent
 import xyz.x91m0n.volttrack.ui.screens.MaintenanceTabContent
@@ -88,6 +101,43 @@ class MainActivity : ComponentActivity() {
             val context = LocalContext.current
             val lifecycleOwner = LocalLifecycleOwner.current
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+            var hudMenuExpanded by remember { mutableStateOf(false) }
+            var lastBackPressMs by remember { mutableLongStateOf(0L) }
+
+            BackHandler(enabled = true) {
+                when {
+                    state.voltageModal != null -> viewModel.dismissVoltageModal()
+                    state.isWeatherDetailOpen -> viewModel.setWeatherDetailOpen(false)
+                    state.isYearWrappedOpen -> viewModel.setYearWrappedOpen(false)
+                    state.isMusicPlayerExpanded -> viewModel.setMusicPlayerExpanded(false)
+                    state.isDragModeOpen -> viewModel.setDragModeOpen(false)
+                    state.isDashMode -> viewModel.setDashMode(false)
+                    state.isPickingPrivacyZone -> viewModel.cancelPrivacyZonePicker()
+                    state.isRouteSearchOpen -> viewModel.setRouteSearchOpen(false)
+                    state.pendingLongPressTarget != null -> viewModel.dismissLongPressTarget()
+                    hudMenuExpanded -> hudMenuExpanded = false
+                    state.inspectedRide != null -> viewModel.exitRideInspection()
+                    state.sheetDetent != SheetDetent.PEEK -> viewModel.setSheetDetent(SheetDetent.PEEK)
+                    else -> {
+                        val now = System.currentTimeMillis()
+                        if (now - lastBackPressMs < 2000L) {
+                            if (state.telemetry.status != TrackingStatus.IDLE) {
+                                moveTaskToBack(true)
+                            } else {
+                                finish()
+                            }
+                        } else {
+                            lastBackPressMs = now
+                            val msg = if (state.telemetry.status != TrackingStatus.IDLE) {
+                                "Поездка пишется — нажмите «Назад» ещё раз для сворачивания"
+                            } else {
+                                "Нажмите «Назад» ещё раз для выхода"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
 
             val bgPermissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
@@ -266,8 +316,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(state.isDashMode, state.telemetry.status, state.profile.keepScreenOn) {
+            LaunchedEffect(state.isDashMode, state.isDragModeOpen, state.telemetry.status, state.profile.keepScreenOn) {
                 val keepOn = state.isDashMode ||
+                    state.isDragModeOpen ||
                     (state.profile.keepScreenOn && state.telemetry.status == TrackingStatus.RECORDING)
                 if (keepOn) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -282,38 +333,79 @@ class MainActivity : ComponentActivity() {
                 val isMockRunning = state.telemetry.isMockMode && state.telemetry.status != TrackingStatus.IDLE
 
                 Box(modifier = Modifier.fillMaxSize()) {
-                    ScooterMapView(
-                        mapStyleOption = state.mapStyle,
-                        cameraMode = state.cameraMode,
-                        riderPosition = state.telemetry.currentPosition,
-                        activeTrackPoints = state.telemetry.trackPoints,
-                        inspectedRideId = inspected?.id,
-                        inspectedRidePoints = state.inspectedDisplayPoints,
-                        privacyZones = state.mapPrivacyZones,
-                        draftPrivacyZone = state.draftPrivacyCircle,
-                        showHeatmap = state.showHeatmap,
-                        heatmapTracks = state.heatmapTracks,
-                        gpxGuidePoints = state.gpxGuidePoints,
-                        musicPins = state.inspectedMusicPins,
-                        inspectedFocusPoint = state.inspectedFocusPoint,
-                        focusCameraNonce = state.focusCameraNonce,
-                        enable3dBuildings = state.profile.enable3dBuildings,
-                        showTrafficLayer = state.profile.showTrafficLayer,
-                        tomtomApiKey = state.profile.tomtomApiKey,
-                        tilt3dNonce = state.tilt3dNonce,
-                        riderMarkerStyle = state.riderMarkerStyle,
-                        riderMarkerPulse = state.profile.riderMarkerPulse,
-                        customMarkerPath = state.profile.customMarkerPath,
-                        customMarkerNonce = state.customMarkerNonce,
-                        currentSpeedKmh = state.telemetry.currentSpeedKmh,
-                        currentAccelMs2 = state.telemetry.currentAccelMs2,
-                        enableMotionEffects = state.profile.enableMotionEffects,
-                        recenterNonce = state.recenterNonce,
-                        inspectedSheetBottomPaddingPx = with(density) { 430.dp.roundToPx() },
-                        onUserGestureInterruptFollow = viewModel::onUserGestureInterruptFollow,
-                        onMapCenterChanged = viewModel::onMapCenterChanged,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    val useYandexEngine = state.profile.mapEngineId == "yandex" && state.profile.yandexMapKitApiKey.isNotBlank()
+                    if (useYandexEngine) {
+                        YandexScooterMapView(
+                            isLightStyle = state.mapStyle.isLight,
+                            cameraMode = state.cameraMode,
+                            riderPosition = state.telemetry.currentPosition,
+                            activeTrackPoints = state.telemetry.trackPoints,
+                            inspectedRideId = inspected?.id,
+                            inspectedRidePoints = state.inspectedDisplayPoints,
+                            privacyZones = state.mapPrivacyZones,
+                            draftPrivacyZone = state.draftPrivacyCircle,
+                            showHeatmap = state.showHeatmap,
+                            heatmapTracks = state.heatmapTracks,
+                            gpxGuidePoints = state.gpxGuidePoints,
+                            navRoutePoints = state.activeNavRoute?.polyline.orEmpty(),
+                            navDestPoint = state.activeNavRoute?.let { it.destLat to it.destLng }
+                                ?: state.pendingLongPressTarget,
+                            enable3dBuildings = state.profile.enable3dBuildings,
+                            is3dTiltActive = state.is3dTiltActive,
+                            showTrafficLayer = state.profile.showTrafficLayer,
+                            yandexApiKey = state.profile.yandexMapKitApiKey,
+                            tilt3dNonce = state.tilt3dNonce,
+                            riderMarkerStyle = state.riderMarkerStyle,
+                            customMarkerPath = state.profile.customMarkerPath,
+                            customMarkerNonce = state.customMarkerNonce,
+                            onMapLongClick = viewModel::onMapLongClick,
+                            onTiltChangedFromMap = viewModel::onTiltChangedFromMap,
+                            onTrafficLevelChanged = viewModel::onYandexTrafficLevelChanged,
+                            onFallbackToMapLibre = viewModel::fallbackToMapLibre,
+                            recenterNonce = state.recenterNonce,
+                            onUserGestureInterruptFollow = viewModel::onUserGestureInterruptFollow,
+                            onMapCenterChanged = viewModel::onMapCenterChanged,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        ScooterMapView(
+                            mapStyleOption = state.mapStyle,
+                            cameraMode = state.cameraMode,
+                            riderPosition = state.telemetry.currentPosition,
+                            activeTrackPoints = state.telemetry.trackPoints,
+                            inspectedRideId = inspected?.id,
+                            inspectedRidePoints = state.inspectedDisplayPoints,
+                            privacyZones = state.mapPrivacyZones,
+                            draftPrivacyZone = state.draftPrivacyCircle,
+                            showHeatmap = state.showHeatmap,
+                            heatmapTracks = state.heatmapTracks,
+                            gpxGuidePoints = state.gpxGuidePoints,
+                            navRoutePoints = state.activeNavRoute?.polyline.orEmpty(),
+                            navDestPoint = state.activeNavRoute?.let { it.destLat to it.destLng }
+                                ?: state.pendingLongPressTarget,
+                            musicPins = state.inspectedMusicPins,
+                            inspectedFocusPoint = state.inspectedFocusPoint,
+                            focusCameraNonce = state.focusCameraNonce,
+                            enable3dBuildings = state.profile.enable3dBuildings,
+                            is3dTiltActive = state.is3dTiltActive,
+                            showTrafficLayer = state.profile.showTrafficLayer,
+                            tilt3dNonce = state.tilt3dNonce,
+                            riderMarkerStyle = state.riderMarkerStyle,
+                            riderMarkerPulse = state.profile.riderMarkerPulse,
+                            customMarkerPath = state.profile.customMarkerPath,
+                            customMarkerNonce = state.customMarkerNonce,
+                            currentSpeedKmh = state.telemetry.currentSpeedKmh,
+                            currentAccelMs2 = state.telemetry.currentAccelMs2,
+                            enableMotionEffects = state.profile.enableMotionEffects,
+                            onMapLongClick = viewModel::onMapLongClick,
+                            onTiltChangedFromMap = viewModel::onTiltChangedFromMap,
+                            recenterNonce = state.recenterNonce,
+                            inspectedSheetBottomPaddingPx = with(density) { 430.dp.roundToPx() },
+                            onUserGestureInterruptFollow = viewModel::onUserGestureInterruptFollow,
+                            onMapCenterChanged = viewModel::onMapCenterChanged,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
 
                     if (state.isPickingPrivacyZone) {
                         PrivacyZonePickerOverlay(
@@ -334,23 +426,52 @@ class MainActivity : ComponentActivity() {
                             showBatteryMetrics = state.profile.showBatteryMetrics,
                             debugModeEnabled = state.profile.debugModeEnabled,
                             pinnedHudActions = state.pinnedHudActions,
+                            compactPinnedHud = state.profile.compactPinnedHud,
+                            menuExpanded = hudMenuExpanded,
                             showHeatmap = state.showHeatmap,
                             enable3dBuildings = state.profile.enable3dBuildings,
+                            is3dTiltActive = state.is3dTiltActive,
                             showTrafficLayer = state.profile.showTrafficLayer,
+                            mapEngineId = state.profile.mapEngineId,
+                            hasYandexMapKitKey = state.profile.yandexMapKitApiKey.isNotBlank(),
+                            yandexTrafficLevel = state.yandexTrafficLevel,
                             showSeasonalWrappedPill = state.showSeasonalWrappedPill,
                             wrappedYear = state.wrappedYear,
                             gpxGuideName = state.gpxGuideName,
                             isInspectingRide = inspected != null,
+                            activeNavRoute = state.activeNavRoute,
+                            activeNavStepIndex = state.activeNavStepIndex,
+                            isRouteSearchOpen = state.isRouteSearchOpen,
+                            routeSearchQuery = state.routeSearchQuery,
+                            routeSearchResults = state.routeSearchResults,
+                            isSearchingPlaces = state.isSearchingPlaces,
+                            isBuildingRoute = state.isBuildingRoute,
+                            onMenuExpandedChange = { hudMenuExpanded = it },
                             onCycleCameraMode = viewModel::cycleCameraMode,
                             onRecenter = viewModel::recenterCamera,
                             onToggleHeatmap = viewModel::toggleHeatmap,
                             onToggle3dBuildings = { viewModel.toggle3dBuildings(!state.profile.enable3dBuildings) },
+                            onToggle3dTilt = viewModel::toggle3dTilt,
                             onToggleTrafficLayer = { viewModel.toggleTrafficLayer(!state.profile.showTrafficLayer) },
+                            onToggleMapEngine = {
+                                val next = if (state.profile.mapEngineId == "yandex") "maplibre" else "yandex"
+                                viewModel.setMapEngine(next)
+                            },
+                            onToggleCompactPinnedHud = viewModel::toggleCompactPinnedHud,
                             onTogglePinHudAction = viewModel::togglePinnedHudAction,
+                            onOpenNavigator = { viewModel.setRouteSearchOpen(true) },
+                            onCloseNavigator = { viewModel.setRouteSearchOpen(false) },
+                            onRouteSearchQueryChange = viewModel::updateRouteSearchQuery,
+                            onSearchPlaces = viewModel::searchPlaces,
+                            onSelectSearchResult = { res ->
+                                viewModel.buildRouteTo(res.lat, res.lng, res.displayName)
+                            },
+                            onClearActiveRoute = viewModel::clearActiveRoute,
                             onOpenWeatherDetail = { viewModel.setWeatherDetailOpen(true) },
                             onOpenYearWrapped = { viewModel.setYearWrappedOpen(true) },
                             onClearGpxGuide = viewModel::clearGpxGuide,
                             onOpenDashMode = { viewModel.setDashMode(true) },
+                            onOpenDragMode = { viewModel.setDragModeOpen(true) },
                             onToggleMockRide = viewModel::toggleMockRide,
                             onOpenBatteryModal = viewModel::openCurrentVoltageModal,
                             onOpenSettings = viewModel::openSettings,
@@ -364,6 +485,41 @@ class MainActivity : ComponentActivity() {
                                 .fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            state.pendingLongPressTarget?.let { (tLat, tLng) ->
+                                val palette = LocalVoltPalette.current
+                                OledCard(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp),
+                                    shape = RoundedCornerShape(16.dp),
+                                    borderColor = palette.elevation.copy(alpha = 0.7f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Route, null, tint = palette.elevation)
+                                        Text(
+                                            text = "Маршрут сюда?",
+                                            style = VoltMaterialTypography.titleMedium,
+                                            color = palette.textPrimary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        OledActionButton(
+                                            text = "Поехали",
+                                            onClick = { viewModel.buildRouteTo(tLat, tLng, "Точка на карте") },
+                                            minHeight = 36.dp
+                                        )
+                                        IconButton(onClick = viewModel::dismissLongPressTarget) {
+                                            Icon(Icons.Rounded.Close, "Отмена", tint = palette.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+
                             if (inspected == null && state.sheetDetent == SheetDetent.PEEK && state.nowPlaying.hasTrack) {
                                 NowPlayingBar(
                                     nowPlaying = state.nowPlaying,
@@ -449,11 +605,22 @@ class MainActivity : ComponentActivity() {
                                             gpxGuideName = state.gpxGuideName,
                                             mapCenterLat = state.mapCenterLat,
                                             mapCenterLng = state.mapCenterLng,
+                                            solarStatusLabel = state.solarStatusLabel,
+                                            autoUpdateEnabled = state.autoUpdateEnabled,
+                                            isCheckingUpdate = state.isCheckingUpdate,
+                                            availableUpdate = state.availableUpdate,
+                                            updateDownloadProgress = state.updateDownloadProgress,
+                                            updateStatusText = state.updateStatusText,
                                             onSelectMapStyle = viewModel::setMapStyle,
+                                            onToggleAutoMapDayNight = viewModel::toggleAutoMapDayNight,
+                                            onSelectDayMapStyle = viewModel::setDayMapStyle,
+                                            onSelectNightMapStyle = viewModel::setNightMapStyle,
+                                            onToggleCompactPinnedHud = viewModel::toggleCompactPinnedHud,
                                             onSelectTheme = viewModel::setThemePreset,
                                             onSelectDashStyle = viewModel::setDashStyle,
                                             onSetDashMaxSpeedKmh = viewModel::setDashMaxSpeedKmh,
                                             onSetSpeedWarningKmh = viewModel::setSpeedWarningKmh,
+                                            onOpenDragMode = { viewModel.setDragModeOpen(true) },
                                             onImportGpxGuide = { importGpxLauncher.launch(arrayOf("*/*")) },
                                             onClearGpxGuide = viewModel::clearGpxGuide,
                                             onExportBackup = {
@@ -462,7 +629,9 @@ class MainActivity : ComponentActivity() {
                                             onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
                                             onToggle3dBuildings = viewModel::toggle3dBuildings,
                                             onToggleTrafficLayer = viewModel::toggleTrafficLayer,
-                                            onSaveTomTomApiKey = viewModel::saveTomTomApiKey,
+                                            onSelectMapEngine = viewModel::setMapEngine,
+                                            onSaveYandexMapKitApiKey = viewModel::saveYandexMapKitApiKey,
+                                            onSaveYandexWeatherApiKey = viewModel::saveYandexWeatherApiKey,
                                             onToggleFestiveSnow = viewModel::toggleFestiveSnow,
                                             onSelectRiderMarkerStyle = viewModel::setRiderMarkerStyle,
                                             onPickCustomMarkerImage = { customMarkerImageLauncher.launch("image/*") },
@@ -487,6 +656,9 @@ class MainActivity : ComponentActivity() {
                                             onOpenPrivacyZonePicker = viewModel::openPrivacyZonePicker,
                                             onTogglePrivacyZone = viewModel::togglePrivacyZone,
                                             onDeletePrivacyZone = viewModel::deletePrivacyZone,
+                                            onToggleAutoUpdate = viewModel::toggleAutoUpdate,
+                                            onCheckUpdatesNow = { viewModel.checkForUpdates(manual = true) },
+                                            onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
                                             onRequestPermissions = ::requestAllTrackingPermissions,
                                             onRequestBluetoothPermissions = ::requestBluetoothPermissions,
                                             onShowMessage = viewModel::showMessage
@@ -516,6 +688,12 @@ class MainActivity : ComponentActivity() {
                                 onStop = viewModel::stopRide,
                                 onShortTapStopHint = { viewModel.showMessage("Удерживайте кнопку «Стоп» для завершения") },
                                 onExitDash = { viewModel.setDashMode(false) }
+                            )
+                        }
+
+                        if (state.isDragModeOpen) {
+                            DragModeScreen(
+                                onDismiss = { viewModel.setDragModeOpen(false) }
                             )
                         }
 
@@ -571,6 +749,69 @@ class MainActivity : ComponentActivity() {
                             onConfirm = viewModel::confirmVoltageModal,
                             onDismiss = viewModel::dismissVoltageModal
                         )
+                    }
+
+                    state.availableUpdate?.let { rel ->
+                        val palette = LocalVoltPalette.current
+                        val sizeMb = rel.apkSizeBytes / (1024.0 * 1024.0)
+                        Dialog(onDismissRequest = viewModel::dismissAvailableUpdate) {
+                            OledCard(shape = RoundedCornerShape(20.dp)) {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Доступно обновление ${rel.tagName}",
+                                        style = VoltMaterialTypography.titleLarge,
+                                        color = palette.textPrimary
+                                    )
+                                    if (sizeMb > 0.1) {
+                                        Text(
+                                            text = String.format(java.util.Locale.US, "Размер APK: %.1f МБ", sizeMb),
+                                            style = VoltMaterialTypography.bodyMedium,
+                                            color = palette.accent
+                                        )
+                                    }
+                                    if (rel.releaseNotes.isNotBlank()) {
+                                        Text(
+                                            text = rel.releaseNotes.take(400),
+                                            style = VoltMaterialTypography.bodyMedium,
+                                            color = palette.textSecondary,
+                                            maxLines = 8
+                                        )
+                                    }
+                                    val prog = state.updateDownloadProgress
+                                    if (prog != null) {
+                                        LinearProgressIndicator(
+                                            progress = { prog / 100f },
+                                            color = palette.accent,
+                                            trackColor = palette.background,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Text("Скачивание: $prog%", style = VoltMaterialTypography.bodyMedium, color = palette.accent)
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OledActionButton(
+                                                text = "Позже",
+                                                containerColor = palette.surfaceElevated,
+                                                contentColor = palette.textPrimary,
+                                                borderColor = palette.border,
+                                                onClick = viewModel::dismissAvailableUpdate,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            OledActionButton(
+                                                text = "Обновить",
+                                                onClick = viewModel::downloadAndInstallUpdate,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     state.recoveryCandidateRide?.let { recovered ->

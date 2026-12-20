@@ -14,8 +14,12 @@ android {
         applicationId = "xyz.x91m0n.volttrack"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 6
+        versionName = "1.5.0"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -76,6 +80,9 @@ dependencies {
 
     // MapLibre Native Android SDK (strictly no Google Maps / osmdroid / WebView)
     implementation("org.maplibre.gl:android-sdk:12.3.1")
+
+    // Yandex MapKit Lite SDK (native in-app live Russian traffic layer)
+    implementation("com.yandex.android:maps.mobile:4.45.0-lite")
 
     // Location & Background
     implementation("com.google.android.gms:play-services-location:21.3.0")

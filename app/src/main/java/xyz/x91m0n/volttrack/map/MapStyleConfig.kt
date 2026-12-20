@@ -14,6 +14,13 @@ enum class MapStyleOption(
         styleUrl = "https://tiles.openfreemap.org/styles/dark",
         isLight = false
     ),
+    OPENFREEMAP_BRIGHT(
+        id = "openfreemap_bright",
+        title = "OpenFreeMap Bright (дневная)",
+        shortTitle = "OSM Bright",
+        styleUrl = "https://tiles.openfreemap.org/styles/bright",
+        isLight = true
+    ),
     OPENFREEMAP_LIBERTY(
         id = "openfreemap_liberty",
         title = "OpenFreeMap Liberty (детальная)",

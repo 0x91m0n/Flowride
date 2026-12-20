@@ -136,8 +136,11 @@ fun WeatherDetailOverlay(
                                 }
                             }
                         }
+                        val sunText = if (!snapshot.sunriseLabel.isNullOrBlank() && !snapshot.sunsetLabel.isNullOrBlank()) {
+                            " · ☀ ${snapshot.sunriseLabel}–${snapshot.sunsetLabel}"
+                        } else ""
                         Text(
-                            "Обновлено в ${Formatters.timeOfDayHms(snapshot.fetchedAtMs)}",
+                            "Обновлено в ${Formatters.timeOfDayHms(snapshot.fetchedAtMs)}$sunText",
                             style = VoltTypography.labelMicro,
                             color = palette.textSecondary
                         )
@@ -165,12 +168,17 @@ fun WeatherDetailOverlay(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Icon(Icons.Rounded.AcUnit, null, tint = statusColor, modifier = Modifier.size(18.dp))
                             Text(
                                 text = assessment.title,
                                 style = VoltMaterialTypography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = statusColor
+                                color = statusColor,
+                                maxLines = 2
                             )
                         }
                         Box(
@@ -193,7 +201,7 @@ fun WeatherDetailOverlay(
                         color = palette.textPrimary
                     )
 
-                    // Real measured Open-Meteo factors behind the verdict (no fabricated %!)
+                    // Real measured factors from provider (no fabricated %)
                     if (assessment.measuredFactors.isNotBlank()) {
                         Box(
                             modifier = Modifier
@@ -203,13 +211,19 @@ fun WeatherDetailOverlay(
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             TnumText(
-                                text = "По данным Open-Meteo: ${assessment.measuredFactors}",
+                                text = "Источник: ${snapshot.sourceName}\n${assessment.measuredFactors}",
                                 style = VoltTypography.labelMicro,
                                 color = statusColor,
-                                maxLines = 2
+                                maxLines = 3
                             )
                         }
                     }
+
+                    Text(
+                        text = assessment.maintenanceNote,
+                        style = VoltTypography.labelMicro,
+                        color = palette.textSecondary
+                    )
 
                     assessment.tips.forEach { tip ->
                         Text(
@@ -259,11 +273,28 @@ fun WeatherDetailOverlay(
                 )
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val snowValue = when {
+                    snapshot.snowDepthCm >= 1.0 -> String.format(Locale.US, "%.0f см", snapshot.snowDepthCm)
+                    snapshot.snowDepthCm > 0.0 -> "< 1 см"
+                    else -> "нет"
+                }
+                val snowSub = buildString {
+                    if (snapshot.snowfall24hCm >= 0.1) {
+                        append(String.format(Locale.US, "за 24ч +%.1f см", snapshot.snowfall24hCm))
+                    } else if (snapshot.snowfallCm > 0.0) {
+                        append(String.format(Locale.US, "сейчас %.1f см/ч", snapshot.snowfallCm))
+                    }
+                    if (snapshot.precipitationMm > 0.0) {
+                        if (isNotEmpty()) append(" · ")
+                        append(String.format(Locale.US, "%.1f мм", snapshot.precipitationMm))
+                    }
+                    if (isEmpty()) append("без осадков")
+                }
                 WeatherCell(
                     icon = Icons.Rounded.AcUnit,
-                    label = "Осадки / Снег",
-                    value = String.format(Locale.US, "%.1f мм", snapshot.precipitationMm),
-                    sub = if (snapshot.snowfallCm > 0.0) String.format(Locale.US, "снег %.1f см", snapshot.snowfallCm) else "без снега",
+                    label = "Снежный покров",
+                    value = snowValue,
+                    sub = snowSub,
                     modifier = Modifier.weight(1f)
                 )
                 WeatherCell(
@@ -272,7 +303,7 @@ fun WeatherDetailOverlay(
                     value = snapshot.visibilityMeters?.let {
                         if (it >= 1000) String.format(Locale.US, "%.1f км", it / 1000.0) else "${it.toInt()} м"
                     } ?: "—",
-                    sub = null,
+                    sub = if (snapshot.hadFreezeThaw24h) "переход 0°C за 24ч" else null,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -284,11 +315,21 @@ fun WeatherDetailOverlay(
                     sub = snapshot.pressureHpa?.let { "${it.toInt()} гПа" },
                     modifier = Modifier.weight(1f)
                 )
+                val surfLabel = if (snapshot.surfaceTempC != null) "Почва / Роса" else "Точка росы"
+                val surfVal = snapshot.surfaceTempC?.let { String.format(Locale.US, "%.1f°C", it) }
+                    ?: snapshot.dewPointC?.let { String.format(Locale.US, "%.1f°C", it) }
+                    ?: "—"
+                val surfSub = when {
+                    snapshot.surfaceTempC != null && snapshot.dewPointC != null ->
+                        String.format(Locale.US, "роса %.1f°C", snapshot.dewPointC)
+                    snapshot.dewPointC != null && snapshot.tempC - snapshot.dewPointC <= 2.0 -> "риск наледи"
+                    else -> "норма"
+                }
                 WeatherCell(
                     icon = Icons.Rounded.Thermostat,
-                    label = "Точка росы",
-                    value = snapshot.dewPointC?.let { String.format(Locale.US, "%.1f°C", it) } ?: "—",
-                    sub = if (snapshot.dewPointC != null && snapshot.tempC - snapshot.dewPointC <= 2.0) "риск наледи" else "норма",
+                    label = surfLabel,
+                    value = surfVal,
+                    sub = surfSub,
                     modifier = Modifier.weight(1f)
                 )
             }

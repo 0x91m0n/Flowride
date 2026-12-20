@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
@@ -12,21 +13,18 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
-import xyz.x91m0n.volttrack.R
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 
 enum class RiderMarkerStyle(val id: String, val label: String) {
-    SCOOTER("scooter", "Самокат"),
-    BIKE("bike", "Велосипед"),
-    ARROW("arrow", "Стрелка"),
-    DOT("dot", "Точка"),
+    ARROW("arrow", "Курсор"),
+    DOT("dot", "Точка + курс"),
     CUSTOM("custom", "Своё фото");
 
     companion object {
         fun fromId(id: String?): RiderMarkerStyle =
-            entries.firstOrNull { it.id == id } ?: SCOOTER
+            entries.firstOrNull { it.id == id } ?: ARROW
     }
 }
 
@@ -45,24 +43,24 @@ object RiderMarkerBitmaps {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
                 cx,
-                cy - sizePx * 0.04f,
+                cy - sizePx * 0.05f,
                 reach,
                 intArrayOf(
-                    Color.argb(185, 224, 246, 255),
-                    Color.argb(95, 165, 228, 255),
-                    Color.argb(28, 125, 211, 252),
+                    Color.argb(170, 224, 246, 255),
+                    Color.argb(85, 165, 228, 255),
+                    Color.argb(24, 125, 211, 252),
                     Color.argb(0, 125, 211, 252)
                 ),
-                floatArrayOf(0f, 0.25f, 0.65f, 1f),
+                floatArrayOf(0f, 0.28f, 0.68f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
 
         val path = Path().apply {
-            moveTo(cx - sizePx * 0.045f, cy - sizePx * 0.05f)
+            moveTo(cx - sizePx * 0.05f, cy - sizePx * 0.05f)
             lineTo(cx - reach * 0.56f, cy - reach)
             quadTo(cx, cy - reach * 1.07f, cx + reach * 0.56f, cy - reach)
-            lineTo(cx + sizePx * 0.045f, cy - sizePx * 0.05f)
+            lineTo(cx + sizePx * 0.05f, cy - sizePx * 0.05f)
             close()
         }
         canvas.drawPath(path, paint)
@@ -70,13 +68,13 @@ object RiderMarkerBitmaps {
     }
 
     /**
-     * Glowing crimson rear brake-light cone pointing DOWN behind the vehicle during braking.
+     * Glowing crimson rear brake-light cone pointing DOWN behind the marker during braking.
      */
-    fun createBrakeLightBitmap(sizePx: Int = 180): Bitmap {
+    fun createBrakeLightBitmap(sizePx: Int = 200): Bitmap {
         val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val cx = sizePx / 2f
-        val cy = sizePx * 0.58f
+        val cy = sizePx * 0.62f
         val radius = sizePx * 0.34f
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -85,8 +83,8 @@ object RiderMarkerBitmaps {
                 cy,
                 radius,
                 intArrayOf(
-                    Color.argb(235, 255, 45, 45),
-                    Color.argb(135, 239, 68, 68),
+                    Color.argb(225, 255, 45, 45),
+                    Color.argb(125, 239, 68, 68),
                     Color.argb(0, 239, 68, 68)
                 ),
                 floatArrayOf(0f, 0.4f, 1f),
@@ -97,11 +95,11 @@ object RiderMarkerBitmaps {
         return bitmap
     }
 
-    fun createHeadingConeBitmap(accentColorInt: Int, sizePx: Int = 180): Bitmap {
+    fun createHeadingConeBitmap(accentColorInt: Int, sizePx: Int = 220): Bitmap {
         return createHeadlightBeamBitmap(sizePx)
     }
 
-    fun createMusicPinBitmap(accentColorInt: Int, sizePx: Int = 72): Bitmap {
+    fun createMusicPinBitmap(accentColorInt: Int, sizePx: Int = 80): Bitmap {
         val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val cx = sizePx / 2f
@@ -130,51 +128,204 @@ object RiderMarkerBitmaps {
     }
 
     /**
-     * Loads a photorealistic 3D top-down rendered vehicle marker from drawable-nodpi
-     * and composites a soft ambient contact shadow underneath for grounded depth on the map.
+     * Minimalist, crisp high-DPI map position markers:
+     * - ARROW ("Курсор"): Floating Tesla/Apple-Maps geometric 2-facet dart (NO white circular plate!)
+     * - DOT ("Точка + курс"): Precision GPS dot with sleek forward heading arc
      */
-    fun create3dModelMarkerBitmap(
-        context: Context,
+    fun createRiderMarkerBitmap(
         style: RiderMarkerStyle,
-        sizePx: Int = 152
+        accentColorInt: Int,
+        isLightMap: Boolean = false,
+        sizePx: Int = 220
     ): Bitmap {
-        val resId = when (style) {
-            RiderMarkerStyle.SCOOTER -> R.drawable.marker_3d_scooter
-            RiderMarkerStyle.BIKE -> R.drawable.marker_3d_bike
-            RiderMarkerStyle.ARROW -> R.drawable.marker_3d_arrow
-            else -> R.drawable.marker_3d_scooter
-        }
         val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val cx = sizePx / 2f
         val cy = sizePx / 2f
 
-        // Grounded ambient drop shadow
-        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(120, 0, 0, 0)
-        }
-        val shadowW = if (style == RiderMarkerStyle.ARROW) sizePx * 0.62f else sizePx * 0.34f
-        val shadowH = sizePx * 0.72f
-        canvas.drawOval(
-            RectF(cx - shadowW / 2f + 2f, cy - shadowH / 2f + 6f, cx + shadowW / 2f + 2f, cy + shadowH / 2f + 6f),
-            shadowPaint
-        )
-
-        val src = runCatching { BitmapFactory.decodeResource(context.resources, resId) }.getOrNull()
-        if (src != null) {
-            val destSize = (sizePx * 0.90f).toInt()
-            val off = (sizePx - destSize) / 2f
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            canvas.drawBitmap(src, null, RectF(off, off, off + destSize, off + destSize), paint)
-            src.recycle()
+        when (style) {
+            RiderMarkerStyle.DOT -> drawPrecisionDotWithArc(canvas, cx, cy, sizePx, accentColorInt, isLightMap)
+            else -> drawStealthDartCursor(canvas, cx, cy, sizePx, accentColorInt, isLightMap)
         }
         return out
+    }
+
+    private fun drawStealthDartCursor(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        sizePx: Int,
+        accentColorInt: Int,
+        isLightMap: Boolean
+    ) {
+        val tipY = cy - sizePx * 0.36f
+        val wingX = sizePx * 0.24f
+        val wingY = cy + sizePx * 0.28f
+        val notchY = cy + sizePx * 0.13f
+
+        val fullPath = Path().apply {
+            moveTo(cx, tipY)
+            lineTo(cx - wingX, wingY)
+            lineTo(cx, notchY)
+            lineTo(cx + wingX, wingY)
+            close()
+        }
+
+        // Soft ambient drop shadow offset downward
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(if (isLightMap) 95 else 155, 0, 0, 0)
+            maskFilter = BlurMaskFilter(sizePx * 0.05f, BlurMaskFilter.Blur.NORMAL)
+        }
+        canvas.save()
+        canvas.translate(0f, sizePx * 0.032f)
+        canvas.drawPath(fullPath, shadowPaint)
+        canvas.restore()
+
+        // Clean 2-facet directional shading
+        val leftFacet = Path().apply {
+            moveTo(cx, tipY)
+            lineTo(cx - wingX, wingY)
+            lineTo(cx, notchY)
+            close()
+        }
+        val rightFacet = Path().apply {
+            moveTo(cx, tipY)
+            lineTo(cx + wingX, wingY)
+            lineTo(cx, notchY)
+            close()
+        }
+        canvas.drawPath(
+            leftFacet,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = shiftBrightness(accentColorInt, 1.18f) }
+        )
+        canvas.drawPath(
+            rightFacet,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = shiftBrightness(accentColorInt, 0.78f) }
+        )
+
+        // Crisp slim outer edge for instant contrast against roads & buildings
+        canvas.drawPath(
+            fullPath,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isLightMap) Color.parseColor("#090D16") else Color.argb(230, 248, 250, 252)
+                style = Paint.Style.STROKE
+                strokeWidth = sizePx * 0.024f
+                strokeJoin = Paint.Join.ROUND
+            }
+        )
+
+        // Ultra-subtle center specular ridge
+        canvas.drawLine(
+            cx,
+            tipY + sizePx * 0.028f,
+            cx,
+            notchY - sizePx * 0.015f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(115, 255, 255, 255)
+                strokeWidth = sizePx * 0.011f
+                strokeCap = Paint.Cap.ROUND
+            }
+        )
+    }
+
+    private fun drawPrecisionDotWithArc(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        sizePx: Int,
+        accentColorInt: Int,
+        isLightMap: Boolean
+    ) {
+        val coreR = sizePx * 0.165f
+        val ringR = coreR + sizePx * 0.035f
+        val arcR = coreR + sizePx * 0.095f
+
+        // Soft shadow under the dot
+        canvas.drawCircle(
+            cx,
+            cy + sizePx * 0.025f,
+            ringR * 1.06f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(if (isLightMap) 85 else 145, 0, 0, 0)
+                maskFilter = BlurMaskFilter(sizePx * 0.04f, BlurMaskFilter.Blur.NORMAL)
+            }
+        )
+
+        // Sleek forward directional arc hugging the top (-132 deg to -48 deg)
+        val arcRect = RectF(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
+        canvas.drawArc(
+            arcRect,
+            -132f,
+            84f,
+            false,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = accentColorInt
+                style = Paint.Style.STROKE
+                strokeWidth = sizePx * 0.038f
+                strokeCap = Paint.Cap.ROUND
+            }
+        )
+
+        // Subtle small forward pointer triangle at 12 o'clock
+        val tipY = cy - arcR - sizePx * 0.068f
+        val baseY = cy - arcR + sizePx * 0.004f
+        val halfW = sizePx * 0.056f
+        val tipPath = Path().apply {
+            moveTo(cx, tipY)
+            lineTo(cx - halfW, baseY)
+            lineTo(cx + halfW, baseY)
+            close()
+        }
+        canvas.drawPath(tipPath, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentColorInt })
+
+        // Crisp white outer ring (with subtle dark hairline on light maps)
+        canvas.drawCircle(
+            cx,
+            cy,
+            ringR,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        )
+        if (isLightMap) {
+            canvas.drawCircle(
+                cx,
+                cy,
+                ringR,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(70, 15, 23, 42)
+                    style = Paint.Style.STROKE
+                    strokeWidth = sizePx * 0.014f
+                }
+            )
+        }
+
+        // Solid vibrant core
+        canvas.drawCircle(
+            cx,
+            cy,
+            coreR,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentColorInt }
+        )
+
+        // Subtle specular highlight dot
+        canvas.drawCircle(
+            cx - coreR * 0.28f,
+            cy - coreR * 0.28f,
+            coreR * 0.22f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(95, 255, 255, 255) }
+        )
+    }
+
+    private fun shiftBrightness(color: Int, factor: Float): Int {
+        val r = (Color.red(color) * factor).toInt().coerceIn(0, 255)
+        val g = (Color.green(color) * factor).toInt().coerceIn(0, 255)
+        val b = (Color.blue(color) * factor).toInt().coerceIn(0, 255)
+        return Color.argb(Color.alpha(color), r, g, b)
     }
 
     fun createCustomPhotoMarkerBitmap(
         filePath: String,
         accentColorInt: Int,
-        sizePx: Int = 128
+        sizePx: Int = 180
     ): Bitmap? {
         if (filePath.isBlank()) return null
         val file = File(filePath)
@@ -185,22 +336,29 @@ object RiderMarkerBitmaps {
         val canvas = Canvas(out)
         val cx = sizePx / 2f
         val cy = sizePx / 2f
-        val r = sizePx * 0.40f
+        val r = sizePx * 0.39f
 
-        // 3D ambient shadow
+        // Soft ambient shadow
         canvas.drawCircle(
-            cx + 2f,
-            cy + 5f,
-            r + sizePx * 0.055f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(140, 0, 0, 0) }
+            cx,
+            cy + sizePx * 0.03f,
+            r + sizePx * 0.045f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(135, 0, 0, 0)
+                maskFilter = BlurMaskFilter(sizePx * 0.04f, BlurMaskFilter.Blur.NORMAL)
+            }
         )
 
-        // Metallic outer rim
+        // Crisp white hairline outer ring
         canvas.drawCircle(
             cx,
             cy,
-            r + sizePx * 0.05f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1E2430") }
+            r + sizePx * 0.04f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                style = Paint.Style.STROKE
+                strokeWidth = sizePx * 0.025f
+            }
         )
 
         // Center-crop image into circle via BitmapShader
@@ -213,7 +371,7 @@ object RiderMarkerBitmaps {
         shader.setLocalMatrix(matrix)
         canvas.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.shader = shader })
 
-        // Crisp accent bezel
+        // Slim accent bezel
         canvas.drawCircle(
             cx,
             cy,
@@ -221,7 +379,7 @@ object RiderMarkerBitmaps {
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = accentColorInt
                 style = Paint.Style.STROKE
-                strokeWidth = sizePx * 0.065f
+                strokeWidth = sizePx * 0.04f
             }
         )
         src.recycle()

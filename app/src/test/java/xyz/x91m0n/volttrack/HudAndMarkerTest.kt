@@ -22,10 +22,11 @@ class HudAndMarkerTest {
     }
 
     @Test
-    fun resolvesRiderMarkerStyleWithScooterDefault() {
-        assertEquals(RiderMarkerStyle.SCOOTER, RiderMarkerStyle.fromId(null))
-        assertEquals(RiderMarkerStyle.SCOOTER, RiderMarkerStyle.fromId("unknown"))
-        assertEquals(RiderMarkerStyle.BIKE, RiderMarkerStyle.fromId("bike"))
+    fun resolvesMinimalistRiderMarkerStylesAndLegacyFallbacks() {
+        assertEquals(RiderMarkerStyle.ARROW, RiderMarkerStyle.fromId(null))
+        assertEquals(RiderMarkerStyle.ARROW, RiderMarkerStyle.fromId("unknown"))
+        assertEquals(RiderMarkerStyle.ARROW, RiderMarkerStyle.fromId("scooter"))
+        assertEquals(RiderMarkerStyle.ARROW, RiderMarkerStyle.fromId("bike"))
         assertEquals(RiderMarkerStyle.ARROW, RiderMarkerStyle.fromId("arrow"))
         assertEquals(RiderMarkerStyle.DOT, RiderMarkerStyle.fromId("dot"))
         assertEquals(RiderMarkerStyle.CUSTOM, RiderMarkerStyle.fromId("custom"))
