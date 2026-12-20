@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GpsNotFixed
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MyLocation
@@ -63,6 +66,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import xyz.x91m0n.volttrack.domain.Formatters
@@ -135,6 +139,10 @@ fun MapHudOverlay(
     isInspectingRide: Boolean,
     activeNavRoute: PlannedRoute?,
     activeNavStepIndex: Int,
+    navRouteOptions: List<PlannedRoute> = emptyList(),
+    selectedNavRouteIndex: Int = 0,
+    isSelectingNavRoute: Boolean = false,
+    recentSearchDestinations: List<GeoSearchResult> = emptyList(),
     isRouteSearchOpen: Boolean,
     routeSearchQuery: String,
     routeSearchResults: List<GeoSearchResult>,
@@ -155,6 +163,9 @@ fun MapHudOverlay(
     onRouteSearchQueryChange: (String) -> Unit,
     onSearchPlaces: () -> Unit,
     onSelectSearchResult: (GeoSearchResult) -> Unit,
+    onSelectNavRouteOption: (Int) -> Unit = {},
+    onConfirmSelectedNavRoute: () -> Unit = {},
+    onOpenNavRouteSelector: () -> Unit = {},
     onClearActiveRoute: () -> Unit,
     onOpenWeatherDetail: () -> Unit,
     onOpenYearWrapped: () -> Unit,
@@ -303,11 +314,11 @@ fun MapHudOverlay(
         }
 
         // Active Navigator turn-by-turn compact banner
-        if (activeNavRoute != null && !isInspectingRide && !isRouteSearchOpen) {
+        if (activeNavRoute != null && !isInspectingRide && !isRouteSearchOpen && !isSelectingNavRoute) {
             val step = activeNavRoute.steps.getOrNull(activeNavStepIndex)
             val distKm = activeNavRoute.totalDistanceMeters / 1000.0
             val etaMin = (activeNavRoute.estimatedDurationSec / 60).coerceAtLeast(1)
-            Row(
+            Column(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(top = 50.dp, end = 56.dp)
@@ -316,31 +327,162 @@ fun MapHudOverlay(
                     .background(palette.surface.copy(alpha = 0.94f))
                     .border(1.dp, palette.elevation.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(Icons.Rounded.TurnRight, null, tint = palette.elevation, modifier = Modifier.size(22.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = step?.instructionRu ?: activeNavRoute.destinationLabel,
-                        style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold),
-                        color = palette.textPrimary,
-                        maxLines = 2
-                    )
-                    TnumText(
-                        text = String.format(Locale.US, "%.1f км · ~%d мин · %s", distKm, etaMin, activeNavRoute.destinationLabel),
-                        style = VoltTypography.labelMicro,
-                        color = palette.textSecondary,
-                        maxLines = 1
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Rounded.TurnRight, null, tint = palette.elevation, modifier = Modifier.size(22.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = step?.instructionRu ?: activeNavRoute.destinationLabel,
+                            style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold),
+                            color = palette.textPrimary,
+                            maxLines = 2
+                        )
+                        TnumText(
+                            text = String.format(Locale.US, "%.1f км · ~%d мин · %s", distKm, etaMin, activeNavRoute.profileTag),
+                            style = VoltTypography.labelMicro,
+                            color = palette.textSecondary,
+                            maxLines = 1
+                        )
+                    }
+                    IconButton(onClick = onClearActiveRoute, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Close, "Сбросить маршрут", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                    }
                 }
-                IconButton(onClick = onClearActiveRoute, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Rounded.Close, "Сбросить маршрут", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                if (navRouteOptions.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.surfaceElevated)
+                            .border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenNavRouteSelector)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Rounded.Route, null, tint = palette.elevation, modifier = Modifier.size(13.dp))
+                        Text(
+                            text = "Варианты (${navRouteOptions.size})",
+                            style = VoltTypography.labelMicro.copy(fontWeight = FontWeight.Bold),
+                            color = palette.elevation
+                        )
+                    }
                 }
             }
         }
 
-        // Lightweight place search overlay
+        // Route alternatives selector card
+        AnimatedVisibility(
+            visible = navRouteOptions.isNotEmpty() && isSelectingNavRoute && !isInspectingRide && !isRouteSearchOpen,
+            enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+            exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 132.dp)
+                .fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(palette.surface.copy(alpha = 0.97f))
+                    .border(1.dp, palette.elevation.copy(alpha = 0.65f), RoundedCornerShape(20.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("ВЫБЕРИТЕ МАРШРУТ", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                        Text(
+                            text = navRouteOptions.first().destinationLabel,
+                            style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold),
+                            color = palette.textPrimary,
+                            maxLines = 1
+                        )
+                    }
+                    IconButton(onClick = onClearActiveRoute, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Close, "Отменить", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    navRouteOptions.forEachIndexed { idx, opt ->
+                        val selected = idx == selectedNavRouteIndex
+                        val distKm = opt.totalDistanceMeters / 1000.0
+                        val etaMin = (opt.estimatedDurationSec / 60).coerceAtLeast(1)
+                        val accent = if (selected) palette.elevation else palette.border
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) palette.elevation.copy(alpha = 0.16f) else palette.background)
+                                .border(1.dp, accent, RoundedCornerShape(12.dp))
+                                .clickable { onSelectNavRouteOption(idx) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = opt.profileTag,
+                                    style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold),
+                                    color = if (selected) palette.elevation else palette.textPrimary
+                                )
+                                Text(
+                                    text = "${opt.steps.size} манёвров",
+                                    style = VoltTypography.labelMicro,
+                                    color = palette.textSecondary
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                TnumText(
+                                    text = String.format(Locale.US, "%.1f км", distKm),
+                                    style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold),
+                                    color = palette.textPrimary
+                                )
+                                TnumText(
+                                    text = "~$etaMin мин",
+                                    style = VoltTypography.labelMicro,
+                                    color = if (selected) palette.elevation else palette.textSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OledActionButton(
+                        text = "Отмена",
+                        containerColor = palette.surfaceElevated,
+                        contentColor = palette.textSecondary,
+                        borderColor = palette.border,
+                        onClick = onClearActiveRoute,
+                        modifier = Modifier.weight(1f),
+                        minHeight = 40.dp
+                    )
+                    OledActionButton(
+                        text = "Поехали",
+                        icon = Icons.Rounded.Navigation,
+                        containerColor = palette.elevation,
+                        contentColor = Color(0xFF06121C),
+                        borderColor = palette.elevation,
+                        onClick = onConfirmSelectedNavRoute,
+                        modifier = Modifier.weight(1.4f),
+                        minHeight = 40.dp
+                    )
+                }
+            }
+        }
+
+        // Upgraded place search overlay
         AnimatedVisibility(
             visible = isRouteSearchOpen && !isInspectingRide,
             enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
@@ -373,8 +515,20 @@ fun MapHudOverlay(
                     OutlinedTextField(
                         value = routeSearchQuery,
                         onValueChange = onRouteSearchQueryChange,
-                        placeholder = { Text("Адрес или место…", fontSize = 13.sp) },
+                        placeholder = { Text("Улица, дом, ТЦ или место…", fontSize = 13.sp) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSearchPlaces() }),
+                        trailingIcon = if (routeSearchQuery.isNotEmpty()) {
+                            {
+                                IconButton(
+                                    onClick = { onRouteSearchQueryChange("") },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Close, "Очистить", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        } else null,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = palette.accent,
                             unfocusedBorderColor = palette.border
@@ -397,13 +551,16 @@ fun MapHudOverlay(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
                         Text(
-                            if (isBuildingRoute) "Строим маршрут…" else "Поиск…",
+                            if (isBuildingRoute) "Подбираем варианты маршрутов…" else "Поиск адресов…",
                             style = VoltTypography.labelMicro,
                             color = palette.textSecondary
                         )
                     }
                 }
                 routeSearchResults.forEach { res ->
+                    val distLabel = res.distanceMeters?.let { d ->
+                        if (d < 1000.0) "${d.toInt()} м" else String.format(Locale.US, "%.1f км", d / 1000.0)
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -415,11 +572,53 @@ fun MapHudOverlay(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(Icons.Rounded.Route, null, tint = palette.elevation, modifier = Modifier.size(16.dp))
-                        Text(res.displayName, style = VoltTypography.compactMetric, color = palette.textPrimary, maxLines = 2)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = res.displayName,
+                                style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.textPrimary,
+                                maxLines = 1
+                            )
+                            if (res.subtitle.isNotBlank()) {
+                                Text(
+                                    text = res.subtitle,
+                                    style = VoltTypography.labelMicro,
+                                    color = palette.textSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        if (distLabel != null) {
+                            TnumText(distLabel, VoltTypography.labelMicro, color = palette.accent)
+                        }
+                    }
+                }
+                if (routeSearchQuery.isBlank() && routeSearchResults.isEmpty() && recentSearchDestinations.isNotEmpty()) {
+                    Text("НЕДАВНИЕ МЕСТА", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                    recentSearchDestinations.forEach { recent ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.background)
+                                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                                .clickable { onSelectSearchResult(recent) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.History, null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(recent.displayName, style = VoltTypography.compactMetric, color = palette.textPrimary, maxLines = 1)
+                                if (recent.subtitle.isNotBlank()) {
+                                    Text(recent.subtitle, style = VoltTypography.labelMicro, color = palette.textSecondary, maxLines = 1)
+                                }
+                            }
+                        }
                     }
                 }
                 Text(
-                    text = "Или удерживайте палец на карте, чтобы построить маршрут в любую точку.",
+                    text = "Или удерживайте палец на карте, чтобы сравнить варианты маршрутов в любую точку.",
                     style = VoltTypography.labelMicro,
                     color = palette.textSecondary.copy(alpha = 0.75f)
                 )
@@ -454,7 +653,7 @@ fun MapHudOverlay(
         }
 
         // Clean right rail: Menu button + 1-tap 2D/3D Tilt button + ONLY user-pinned quick buttons
-        if (!isInspectingRide && !isRouteSearchOpen) {
+        if (!isInspectingRide && !isRouteSearchOpen && !isSelectingNavRoute) {
             val anyActiveOverlay = showHeatmap || showTrafficLayer || activeNavRoute != null
             val isMockActive = telemetry.isMockMode && telemetry.status != TrackingStatus.IDLE
 

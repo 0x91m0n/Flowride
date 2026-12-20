@@ -29,11 +29,14 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.EditLocationAlt
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +67,7 @@ import xyz.x91m0n.volttrack.domain.StatsPeriod
 import xyz.x91m0n.volttrack.domain.model.LiveTrackPoint
 import xyz.x91m0n.volttrack.ui.components.MetricAreaChart
 import xyz.x91m0n.volttrack.ui.components.SpeedZonesBarChart
+import xyz.x91m0n.volttrack.ui.components.buildRideDetailedSeries
 import xyz.x91m0n.volttrack.ui.theme.LocalVoltPalette
 import xyz.x91m0n.volttrack.ui.theme.MetricColumn
 import xyz.x91m0n.volttrack.ui.theme.OledActionButton
@@ -496,6 +501,9 @@ fun RideDetailSheet(
     onFocusTrackPlay: (RideTrackPlayEntity) -> Unit,
     onUpdateRideMeta: (title: String, notes: String) -> Unit,
     onSharePngCard: () -> Unit,
+    onStartReplay: () -> Unit = {},
+    onStartTrackEdit: () -> Unit = {},
+    onOpenExpandedCharts: (ExpandedChartTab) -> Unit = {},
     onClose: () -> Unit,
     onExportGpx: () -> Unit,
     onExportGeoJson: () -> Unit,
@@ -506,6 +514,7 @@ fun RideDetailSheet(
     val density = LocalDensity.current
     val closeDragThresholdPx = with(density) { 65.dp.toPx() }
     val hrSamples = points.mapNotNull { it.heartRateBpm }.map { it.toFloat() }
+    val detailedSeries = remember(points, ride.startedAtMs) { buildRideDetailedSeries(points, ride.startedAtMs) }
     var showEditDialog by remember(ride.id) { mutableStateOf(false) }
 
     Column(
@@ -664,6 +673,32 @@ fun RideDetailSheet(
             }
         }
 
+        // Quick interactive ride tools: Replay & Track Waypoint Editor
+        if (points.size >= 2) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OledActionButton(
+                    text = "Реплей",
+                    icon = Icons.Rounded.PlayArrow,
+                    containerColor = palette.accent,
+                    contentColor = palette.onAccent,
+                    borderColor = palette.accent,
+                    onClick = onStartReplay,
+                    modifier = Modifier.weight(1f),
+                    minHeight = 40.dp
+                )
+                OledActionButton(
+                    text = "Править трек",
+                    icon = Icons.Rounded.EditLocationAlt,
+                    containerColor = palette.surfaceElevated,
+                    contentColor = palette.textPrimary,
+                    borderColor = palette.border,
+                    onClick = onStartTrackEdit,
+                    modifier = Modifier.weight(1f),
+                    minHeight = 40.dp
+                )
+            }
+        }
+
         // Scrubbing readout bar
         if (scrubFraction != null && points.isNotEmpty()) {
             val idx = (scrubFraction * (points.size - 1)).toInt().coerceIn(0, points.size - 1)
@@ -692,13 +727,46 @@ fun RideDetailSheet(
             }
         }
 
-        // Speed & elevation charts (interactive synchronized scrubbing!)
+        // Speed & elevation charts (interactive synchronized scrubbing + expandable full-screen view!)
         if (points.size >= 2) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("ГРАФИКИ ПОЕЗДКИ", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.surfaceElevated)
+                        .border(1.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                        .clickable { onOpenExpandedCharts(ExpandedChartTab.OVERVIEW) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.OpenInFull, null, tint = palette.accent, modifier = Modifier.size(13.dp))
+                    Text("Развернуть", style = VoltTypography.labelMicro.copy(fontWeight = FontWeight.Bold), color = palette.accent)
+                }
+            }
+
             OledCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("СКОРОСТЬ И ЗОНЫ (потяните график)", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("СКОРОСТЬ И ЗОНЫ (потяните график)", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                        Icon(
+                            Icons.Rounded.OpenInFull,
+                            contentDescription = "Развернуть скорость",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(15.dp).clickable { onOpenExpandedCharts(ExpandedChartTab.SPEED) }
+                        )
+                    }
                     MetricAreaChart(
-                        samples = points.map { it.smoothedSpeedKmh },
+                        samples = detailedSeries.speedKmh,
                         lineColor = palette.accent,
                         selectedFraction = scrubFraction,
                         onScrubFractionChange = onScrubFractionChange,
@@ -706,25 +774,37 @@ fun RideDetailSheet(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     SpeedZonesBarChart(
-                        speedSamplesKmh = points.map { it.smoothedSpeedKmh },
+                        speedSamplesKmh = detailedSeries.speedKmh,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
 
-            if (points.any { it.altitudeMeters != 0.0 }) {
+            if (detailedSeries.hasAltitude) {
                 OledCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text("ПРОФИЛЬ ВЫСОТЫ", style = VoltTypography.labelMicro, color = palette.textSecondary)
-                            TnumText(
-                                "+${ride.elevationGainMeters.toInt()} / -${ride.elevationLossMeters.toInt()} м",
-                                VoltTypography.labelMicro,
-                                color = palette.elevation
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TnumText(
+                                    "+${ride.elevationGainMeters.toInt()} / -${ride.elevationLossMeters.toInt()} м",
+                                    VoltTypography.labelMicro,
+                                    color = palette.elevation
+                                )
+                                Icon(
+                                    Icons.Rounded.OpenInFull,
+                                    contentDescription = "Развернуть высоту",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(15.dp).clickable { onOpenExpandedCharts(ExpandedChartTab.ALTITUDE) }
+                                )
+                            }
                         }
                         MetricAreaChart(
-                            samples = points.map { it.altitudeMeters.toFloat() },
+                            samples = detailedSeries.altitudeM,
                             lineColor = palette.elevation,
                             minFloor = 1f,
                             unitSuffix = "м",
@@ -733,6 +813,88 @@ fun RideDetailSheet(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
+                }
+
+                OledCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("УКЛОН ДОРОГИ (%)", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                            Icon(
+                                Icons.Rounded.OpenInFull,
+                                contentDescription = "Развернуть уклон",
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(15.dp).clickable { onOpenExpandedCharts(ExpandedChartTab.GRADE) }
+                            )
+                        }
+                        MetricAreaChart(
+                            samples = detailedSeries.gradePercent,
+                            lineColor = Color(0xFF22C55E),
+                            negativeLineColor = Color(0xFFEF4444),
+                            bipolarZeroLine = true,
+                            unitSuffix = "%",
+                            selectedFraction = scrubFraction,
+                            onScrubFractionChange = onScrubFractionChange,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
+            OledCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("УСКОРЕНИЕ / ТОРМОЖЕНИЕ (м/с²)", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                        Icon(
+                            Icons.Rounded.OpenInFull,
+                            contentDescription = "Развернуть ускорение",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(15.dp).clickable { onOpenExpandedCharts(ExpandedChartTab.ACCEL) }
+                        )
+                    }
+                    MetricAreaChart(
+                        samples = detailedSeries.accelMs2,
+                        lineColor = palette.accent,
+                        negativeLineColor = Color(0xFFEF4444),
+                        bipolarZeroLine = true,
+                        unitSuffix = " м/с²",
+                        selectedFraction = scrubFraction,
+                        onScrubFractionChange = onScrubFractionChange,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            OledCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("ТОЧНОСТЬ GPS (±м)", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                        Icon(
+                            Icons.Rounded.OpenInFull,
+                            contentDescription = "Развернуть точность GPS",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(15.dp).clickable { onOpenExpandedCharts(ExpandedChartTab.GPS_ACC) }
+                        )
+                    }
+                    MetricAreaChart(
+                        samples = detailedSeries.gpsAccuracyM,
+                        lineColor = Color(0xFFF59E0B),
+                        unitSuffix = "м",
+                        selectedFraction = scrubFraction,
+                        onScrubFractionChange = onScrubFractionChange,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }

@@ -60,7 +60,15 @@ fun YandexScooterMapView(
     heatmapTracks: List<List<LiveTrackPoint>> = emptyList(),
     gpxGuidePoints: List<Pair<Double, Double>> = emptyList(),
     navRoutePoints: List<Pair<Double, Double>> = emptyList(),
+    navAltRoutePolylines: List<List<Pair<Double, Double>>> = emptyList(),
+    navBoundsNonce: Int = 0,
     navDestPoint: Pair<Double, Double>? = null,
+    isEditingTrack: Boolean = false,
+    editAddedVertices: List<Pair<Double, Double>> = emptyList(),
+    isReplayingRide: Boolean = false,
+    replayPosition: LiveTrackPoint? = null,
+    replayFollowCamera: Boolean = false,
+    onReplayUserPan: () -> Unit = {},
     enable3dBuildings: Boolean = true,
     is3dTiltActive: Boolean = false,
     showTrafficLayer: Boolean = true,
@@ -69,6 +77,7 @@ fun YandexScooterMapView(
     riderMarkerStyle: RiderMarkerStyle = RiderMarkerStyle.ARROW,
     customMarkerPath: String = "",
     customMarkerNonce: Int = 0,
+    onMapTap: (Double, Double) -> Unit = { _, _ -> },
     onMapLongClick: (Double, Double) -> Unit = { _, _ -> },
     onTiltChangedFromMap: (Boolean) -> Unit = {},
     onTrafficLevelChanged: (Int?) -> Unit = {},
@@ -81,7 +90,11 @@ fun YandexScooterMapView(
     val latestCameraMode by rememberUpdatedState(cameraMode)
     val latestOnGesture by rememberUpdatedState(onUserGestureInterruptFollow)
     val latestOnCenter by rememberUpdatedState(onMapCenterChanged)
+    val latestOnTap by rememberUpdatedState(onMapTap)
     val latestOnLongClick by rememberUpdatedState(onMapLongClick)
+    val latestOnReplayUserPan by rememberUpdatedState(onReplayUserPan)
+    val latestIsReplaying by rememberUpdatedState(isReplayingRide)
+    val latestReplayFollow by rememberUpdatedState(replayFollowCamera)
     val latestOnTiltChanged by rememberUpdatedState(onTiltChangedFromMap)
     val latestOnTrafficLevel by rememberUpdatedState(onTrafficLevelChanged)
     val latestOnFallback by rememberUpdatedState(onFallbackToMapLibre)
@@ -120,8 +133,12 @@ fun YandexScooterMapView(
     // Strong references prevent Yandex JNI weak listeners from being garbage collected!
     val cameraListener = remember {
         CameraListener { _, pos, reason, finished ->
-            if (reason == CameraUpdateReason.GESTURES && latestCameraMode != CameraMode.FREE) {
-                latestOnGesture()
+            if (reason == CameraUpdateReason.GESTURES) {
+                if (latestIsReplaying && latestReplayFollow) {
+                    latestOnReplayUserPan()
+                } else if (latestCameraMode != CameraMode.FREE) {
+                    latestOnGesture()
+                }
             }
             if (finished) {
                 latestOnCenter(pos.target.latitude, pos.target.longitude)
@@ -131,7 +148,9 @@ fun YandexScooterMapView(
     }
     val inputListener = remember {
         object : InputListener {
-            override fun onMapTap(m: Map, point: Point) = Unit
+            override fun onMapTap(m: Map, point: Point) {
+                latestOnTap(point.latitude, point.longitude)
+            }
             override fun onMapLongTap(m: Map, point: Point) {
                 latestOnLongClick(point.latitude, point.longitude)
             }
@@ -231,7 +250,7 @@ fun YandexScooterMapView(
         )
     }
 
-    // Static overlays: privacy zones, heatmap, GPX guide, A->B nav route
+    // Static overlays: privacy zones, heatmap, GPX guide, A->B nav route + alternatives, edit waypoints
     LaunchedEffect(
         overlayCollection,
         privacyZones,
@@ -240,7 +259,10 @@ fun YandexScooterMapView(
         heatmapTracks,
         gpxGuidePoints,
         navRoutePoints,
+        navAltRoutePolylines,
         navDestPoint,
+        isEditingTrack,
+        editAddedVertices,
         accentColorInt
     ) {
         overlayCollection.clear()
@@ -272,6 +294,14 @@ fun YandexScooterMapView(
                 gapLength = 10f
             }
         }
+        navAltRoutePolylines.forEach { poly ->
+            if (poly.size >= 2) {
+                overlayCollection.addPolyline(Polyline(poly.map { (lat, lng) -> Point(lat, lng) })).apply {
+                    strokeWidth = 4.5f
+                    setStrokeColor(Color.parseColor("#9994A3B8"))
+                }
+            }
+        }
         if (navRoutePoints.size >= 2) {
             val pts = navRoutePoints.map { (lat, lng) -> Point(lat, lng) }
             overlayCollection.addPolyline(Polyline(pts)).apply {
@@ -286,6 +316,15 @@ fun YandexScooterMapView(
                 fillColor = Color.parseColor("#38BDF8")
                 strokeColor = Color.WHITE
                 strokeWidth = 3f
+            }
+        }
+        if (isEditingTrack) {
+            editAddedVertices.forEach { (lat, lng) ->
+                overlayCollection.addCircle(Circle(Point(lat, lng), 8f)).apply {
+                    fillColor = Color.parseColor("#22C55E")
+                    strokeColor = Color.WHITE
+                    strokeWidth = 2f
+                }
             }
         }
     }
@@ -323,10 +362,11 @@ fun YandexScooterMapView(
         }
     }
 
-    // Rider placemark update at 2 Hz without wiping tracks/overlays
-    LaunchedEffect(riderCollection, riderPosition, markerBitmap, riderMarkerStyle, inspectedRideId) {
-        val pos = riderPosition
-        if (pos == null || inspectedRideId != null) {
+    // Rider / Replay placemark update without wiping tracks/overlays
+    val displayedMarkerPos = if (inspectedRideId != null && isReplayingRide) replayPosition else riderPosition
+    LaunchedEffect(riderCollection, displayedMarkerPos, markerBitmap, riderMarkerStyle, inspectedRideId, isReplayingRide) {
+        val pos = displayedMarkerPos
+        if (pos == null || (inspectedRideId != null && !isReplayingRide)) {
             riderPlacemark?.isVisible = false
             return@LaunchedEffect
         }
@@ -354,6 +394,22 @@ fun YandexScooterMapView(
             existing.direction = if (isCustom) 0f else pos.bearingDeg
             existing.isVisible = true
         }
+    }
+
+    // Replay camera follow
+    val lastYandexReplayCam = remember { object { var value = 0L } }
+    LaunchedEffect(map, inspectedRideId, isReplayingRide, replayPosition, replayFollowCamera) {
+        if (inspectedRideId == null || !isReplayingRide || !replayFollowCamera) return@LaunchedEffect
+        val pos = replayPosition ?: return@LaunchedEffect
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastYandexReplayCam.value < 180L) return@LaunchedEffect
+        lastYandexReplayCam.value = now
+        val cur = map.cameraPosition
+        map.move(
+            CameraPosition(Point(pos.latitude, pos.longitude), cur.zoom, cur.azimuth, cur.tilt),
+            Animation(Animation.Type.SMOOTH, 0.16f),
+            null
+        )
     }
 
     // Follow / Course-Up / Recenter camera updates

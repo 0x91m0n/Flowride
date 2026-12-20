@@ -205,6 +205,7 @@ class RideSessionCoordinator(
             return false
         }
         stopSimulationOnly()
+        stopForegroundLocationPreview()
         val now = System.currentTimeMillis()
         weatherFetchedForRide = false
         pendingPointBuffer.clear()
@@ -213,6 +214,14 @@ class RideSessionCoordinator(
 
         val initial = engine.startRide(nowMs = now, mockMode = false, startVoltage = startVoltage)
         _telemetry.value = initial
+
+        val serviceIntent = Intent(context, RideTrackingService::class.java).apply {
+            action = RideTrackingService.ACTION_START_SERVICE
+        }
+        val started = runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
+        if (started.isFailure) {
+            _events.tryEmit(SessionEvent.ShowToast("Откройте Flowride для запуска GPS-сервиса"))
+        }
 
         scope.launch {
             if (startVoltage != null) {
@@ -227,14 +236,6 @@ class RideSessionCoordinator(
             )
             activeRideId = rideId
             tryAutoConnectSavedHrSensor()
-
-            val serviceIntent = Intent(context, RideTrackingService::class.java).apply {
-                action = RideTrackingService.ACTION_START_SERVICE
-            }
-            val started = runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
-            if (started.isFailure) {
-                _events.tryEmit(SessionEvent.ShowToast("Откройте Flowride для запуска GPS-сервиса"))
-            }
         }
         startClockTicker()
         return true

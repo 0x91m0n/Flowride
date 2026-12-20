@@ -1,8 +1,10 @@
 package xyz.x91m0n.volttrack.ui
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,12 +29,17 @@ import xyz.x91m0n.volttrack.data.db.RideTrackPlayEntity
 import xyz.x91m0n.volttrack.data.db.ScooterProfileEntity
 import xyz.x91m0n.volttrack.domain.BatteryCalculator
 import xyz.x91m0n.volttrack.domain.GpxParser
+import xyz.x91m0n.volttrack.domain.PrivacyTrimmer
+import xyz.x91m0n.volttrack.domain.ReplayFrame
 import xyz.x91m0n.volttrack.domain.RideAnalytics
 import xyz.x91m0n.volttrack.domain.RideAnalyticsSummary
 import xyz.x91m0n.volttrack.domain.RideExporter
+import xyz.x91m0n.volttrack.domain.RideReplayEngine
 import xyz.x91m0n.volttrack.domain.RideShareCardGenerator
 import xyz.x91m0n.volttrack.domain.SeasonalHelper
 import xyz.x91m0n.volttrack.domain.SolarTimeHelper
+import xyz.x91m0n.volttrack.domain.TrackEditTool
+import xyz.x91m0n.volttrack.domain.TrackEditorEngine
 import xyz.x91m0n.volttrack.domain.VoltBackupManager
 import xyz.x91m0n.volttrack.domain.YearWrappedCardGenerator
 import xyz.x91m0n.volttrack.domain.model.AppTab
@@ -55,11 +62,13 @@ import xyz.x91m0n.volttrack.network.InstallLaunchResult
 import xyz.x91m0n.volttrack.network.OsrmMapMatcher
 import xyz.x91m0n.volttrack.network.OsrmRoutePlanner
 import xyz.x91m0n.volttrack.network.PlannedRoute
+import xyz.x91m0n.volttrack.network.RecentNavDestinations
 import xyz.x91m0n.volttrack.network.RoadMatchResult
 import xyz.x91m0n.volttrack.network.UpdateCheckResult
 import xyz.x91m0n.volttrack.network.WebhookWorker
 import xyz.x91m0n.volttrack.tracking.SessionEvent
 import xyz.x91m0n.volttrack.ui.components.DashStyle
+import xyz.x91m0n.volttrack.ui.screens.ExpandedChartTab
 import xyz.x91m0n.volttrack.ui.screens.HudAction
 import xyz.x91m0n.volttrack.ui.screens.PrivacyZoneDraft
 import xyz.x91m0n.volttrack.ui.screens.SheetDetent
@@ -105,8 +114,13 @@ data class VoltTrackUiState(
     val pendingLongPressTarget: Pair<Double, Double>? = null,
     val routeSearchQuery: String = "",
     val routeSearchResults: List<GeoSearchResult> = emptyList(),
+    val recentSearchDestinations: List<GeoSearchResult> = emptyList(),
     val isSearchingPlaces: Boolean = false,
     val isBuildingRoute: Boolean = false,
+    val navRouteOptions: List<PlannedRoute> = emptyList(),
+    val selectedNavRouteIndex: Int = 0,
+    val isSelectingNavRoute: Boolean = false,
+    val navBoundsNonce: Int = 0,
     val activeNavRoute: PlannedRoute? = null,
     val activeNavStepIndex: Int = 0,
     val isWeatherDetailOpen: Boolean = false,
@@ -134,16 +148,39 @@ data class VoltTrackUiState(
     val inspectedScrubFraction: Float? = null,
     val inspectedFocusPoint: LiveTrackPoint? = null,
     val focusCameraNonce: Int = 0,
+    val isEditingTrack: Boolean = false,
+    val editTrackDraftPoints: List<LiveTrackPoint> = emptyList(),
+    val editAddedWaypoints: List<Pair<Double, Double>> = emptyList(),
+    val editUndoStackSize: Int = 0,
+    val editSelectedVertexIndex: Int? = null,
+    val editToolMode: TrackEditTool = TrackEditTool.ADD_AUTO,
+    val isExpandedChartsOpen: Boolean = false,
+    val expandedChartsInitialTab: ExpandedChartTab = ExpandedChartTab.OVERVIEW,
+    val isReplayingRide: Boolean = false,
+    val isReplayPlaying: Boolean = false,
+    val replaySpeedMultiplier: Float = 5f,
+    val replayProgress: Float = 0f,
+    val replayFollowCamera: Boolean = true,
+    val replayFrame: ReplayFrame? = null,
     val voltageModal: VoltageModalRequest? = null,
     val estimatedRangeKm: Double? = 48.0,
     val mapCenterLat: Double = 57.1522,
     val mapCenterLng: Double = 65.5272
 ) {
     val inspectedDisplayPoints: List<LiveTrackPoint>
-        get() = if (useMatchedTrackForInspection && inspectedMatchedPoints.size >= 2) {
-            inspectedMatchedPoints
+        get() = when {
+            isEditingTrack -> editTrackDraftPoints
+            useMatchedTrackForInspection && inspectedMatchedPoints.size >= 2 -> inspectedMatchedPoints
+            else -> inspectedRawPoints
+        }
+
+    val navAltRoutePolylines: List<List<Pair<Double, Double>>>
+        get() = if (navRouteOptions.size <= 1) {
+            emptyList()
         } else {
-            inspectedRawPoints
+            navRouteOptions.mapIndexedNotNull { idx, route ->
+                if (idx == selectedNavRouteIndex) null else route.polyline
+            }
         }
 
     val inspectedMusicPins: List<MapMusicPin>
@@ -187,10 +224,16 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
     val commands: SharedFlow<UiCommand> = _commands.asSharedFlow()
 
     private val daylightTick = MutableStateFlow(System.currentTimeMillis())
+    private var placeSearchJob: Job? = null
+    private var replayJob: Job? = null
+    private var replayElapsedMs: Long = 0L
+    private var replayPrecomputedDists: DoubleArray? = null
+    private val editUndoStack = ArrayDeque<Pair<List<LiveTrackPoint>, List<Pair<Double, Double>>>>()
 
     init {
         offlineMapManager.refreshRegions()
         refreshWatchIntegrations()
+        _uiState.update { it.copy(recentSearchDestinations = RecentNavDestinations.load(app)) }
 
         val autoCheck = GitHubUpdateChecker.isAutoCheckEnabled(app)
         _uiState.update { it.copy(autoUpdateEnabled = autoCheck) }
@@ -762,10 +805,22 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun updateRouteSearchQuery(query: String) {
-        _uiState.update { it.copy(routeSearchQuery = query) }
+        _uiState.update {
+            it.copy(
+                routeSearchQuery = query,
+                routeSearchResults = if (query.isBlank()) emptyList() else it.routeSearchResults
+            )
+        }
+        placeSearchJob?.cancel()
+        if (query.trim().length >= 3) {
+            placeSearchJob = viewModelScope.launch {
+                delay(350L)
+                searchPlaces(silentIfEmpty = true)
+            }
+        }
     }
 
-    fun searchPlaces() {
+    fun searchPlaces(silentIfEmpty: Boolean = false) {
         val st = _uiState.value
         val q = st.routeSearchQuery.trim()
         if (q.length < 2) return
@@ -775,27 +830,44 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _uiState.update { it.copy(isSearchingPlaces = true) }
             val results = OsrmRoutePlanner.searchPlaces(q, lat, lng)
-            _uiState.update { it.copy(routeSearchResults = results, isSearchingPlaces = false) }
-            if (results.isEmpty()) {
+            if (_uiState.value.routeSearchQuery.trim() == q) {
+                _uiState.update { it.copy(routeSearchResults = results, isSearchingPlaces = false) }
+            } else {
+                _uiState.update { it.copy(isSearchingPlaces = false) }
+            }
+            if (!silentIfEmpty && results.isEmpty()) {
                 _commands.tryEmit(UiCommand.ShowMessage("Ничего не найдено — попробуйте уточнить адрес"))
             }
         }
     }
 
     fun onMapLongClick(lat: Double, lng: Double) {
-        if (_uiState.value.isPickingPrivacyZone) return
+        if (_uiState.value.isPickingPrivacyZone || _uiState.value.isEditingTrack || _uiState.value.isReplayingRide) return
         _uiState.update { it.copy(pendingLongPressTarget = lat to lng) }
+    }
+
+    fun onMapTap(lat: Double, lng: Double) {
+        if (_uiState.value.isEditingTrack) {
+            onTrackEditMapTap(lat, lng)
+        }
     }
 
     fun dismissLongPressTarget() {
         _uiState.update { it.copy(pendingLongPressTarget = null) }
     }
 
-    fun buildRouteTo(destLat: Double, destLng: Double, label: String) {
+    fun buildRouteTo(destLat: Double, destLng: Double, label: String, subtitle: String = "") {
         val st = _uiState.value
         val pos = st.telemetry.currentPosition
         val fromLat = pos?.latitude ?: st.mapCenterLat
         val fromLng = pos?.longitude ?: st.mapCenterLng
+        if (label != "Точка на карте") {
+            val saved = RecentNavDestinations.save(
+                app,
+                GeoSearchResult(displayName = label, subtitle = subtitle, lat = destLat, lng = destLng)
+            )
+            _uiState.update { it.copy(recentSearchDestinations = saved) }
+        }
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -804,13 +876,17 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
                     pendingLongPressTarget = null
                 )
             }
-            val result = OsrmRoutePlanner.buildRoute(fromLat, fromLng, destLat, destLng, label)
-            result.onSuccess { route ->
+            val result = OsrmRoutePlanner.buildRouteAlternatives(fromLat, fromLng, destLat, destLng, label)
+            result.onSuccess { options ->
                 _uiState.update {
                     it.copy(
                         isBuildingRoute = false,
-                        activeNavRoute = route,
-                        activeNavStepIndex = 0
+                        navRouteOptions = options,
+                        selectedNavRouteIndex = 0,
+                        isSelectingNavRoute = options.size > 1,
+                        activeNavRoute = options.first(),
+                        activeNavStepIndex = 0,
+                        navBoundsNonce = it.navBoundsNonce + 1
                     )
                 }
             }.onFailure { err ->
@@ -820,8 +896,328 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun selectNavRouteOption(index: Int) {
+        _uiState.update { st ->
+            val opt = st.navRouteOptions.getOrNull(index) ?: return@update st
+            st.copy(
+                selectedNavRouteIndex = index,
+                activeNavRoute = opt,
+                activeNavStepIndex = 0
+            )
+        }
+    }
+
+    fun confirmSelectedNavRoute() {
+        _uiState.update { it.copy(isSelectingNavRoute = false) }
+    }
+
+    fun openNavRouteSelector() {
+        _uiState.update { it.copy(isSelectingNavRoute = true, navBoundsNonce = it.navBoundsNonce + 1) }
+    }
+
     fun clearActiveRoute() {
-        _uiState.update { it.copy(activeNavRoute = null, activeNavStepIndex = 0) }
+        _uiState.update {
+            it.copy(
+                navRouteOptions = emptyList(),
+                selectedNavRouteIndex = 0,
+                isSelectingNavRoute = false,
+                activeNavRoute = null,
+                activeNavStepIndex = 0
+            )
+        }
+    }
+
+    // --- Expanded Charts Inspector ---
+    fun openExpandedCharts(initialTab: ExpandedChartTab = ExpandedChartTab.OVERVIEW) {
+        _uiState.update { it.copy(isExpandedChartsOpen = true, expandedChartsInitialTab = initialTab) }
+    }
+
+    fun closeExpandedCharts() {
+        _uiState.update { it.copy(isExpandedChartsOpen = false) }
+    }
+
+    // --- Track Waypoint Editor ---
+    fun startTrackEditing() {
+        val st = _uiState.value
+        if (st.inspectedRide == null || st.inspectedRawPoints.isEmpty()) return
+        closeRideReplay()
+        editUndoStack.clear()
+        _uiState.update {
+            it.copy(
+                isEditingTrack = true,
+                useMatchedTrackForInspection = false,
+                editTrackDraftPoints = st.inspectedRawPoints,
+                editAddedWaypoints = emptyList(),
+                editUndoStackSize = 0,
+                editSelectedVertexIndex = null,
+                editToolMode = TrackEditTool.ADD_AUTO
+            )
+        }
+    }
+
+    fun setTrackEditTool(tool: TrackEditTool) {
+        _uiState.update { it.copy(editToolMode = tool) }
+    }
+
+    fun onTrackEditMapTap(lat: Double, lng: Double) {
+        val st = _uiState.value
+        if (!st.isEditingTrack) return
+        val current = st.editTrackDraftPoints
+        val added = st.editAddedWaypoints
+
+        when (st.editToolMode) {
+            TrackEditTool.ADD_AUTO -> {
+                pushEditUndo(current, added)
+                val (updated, insertedIdx) = TrackEditorEngine.insertWaypointAtBestSegment(current, lat, lng)
+                _uiState.update {
+                    it.copy(
+                        editTrackDraftPoints = updated,
+                        editAddedWaypoints = added + (lat to lng),
+                        editUndoStackSize = editUndoStack.size,
+                        editSelectedVertexIndex = insertedIdx
+                    )
+                }
+            }
+            TrackEditTool.ADD_CHAIN -> {
+                pushEditUndo(current, added)
+                val anchorIdx = st.editSelectedVertexIndex
+                val (updated, insertedIdx) = if (anchorIdx != null) {
+                    TrackEditorEngine.insertWaypointAfterIndex(current, anchorIdx, lat, lng)
+                } else {
+                    TrackEditorEngine.insertWaypointAtBestSegment(current, lat, lng)
+                }
+                _uiState.update {
+                    it.copy(
+                        editTrackDraftPoints = updated,
+                        editAddedWaypoints = added + (lat to lng),
+                        editUndoStackSize = editUndoStack.size,
+                        editSelectedVertexIndex = insertedIdx
+                    )
+                }
+            }
+            TrackEditTool.DELETE_NEAREST -> {
+                val (updated, removed) = TrackEditorEngine.removeNearestPoint(current, lat, lng, maxRadiusMeters = 60.0)
+                if (removed) {
+                    pushEditUndo(current, added)
+                    val remainingAdded = added.filterNot { (aLat, aLng) ->
+                        SpeedGradientBuilder.haversineMeters(aLat, aLng, lat, lng) <= 60.0
+                    }
+                    _uiState.update {
+                        it.copy(
+                            editTrackDraftPoints = updated,
+                            editAddedWaypoints = remainingAdded,
+                            editUndoStackSize = editUndoStack.size,
+                            editSelectedVertexIndex = null
+                        )
+                    }
+                } else {
+                    _commands.tryEmit(UiCommand.ShowMessage("Нет точки рядом — приблизьте карту"))
+                }
+            }
+        }
+    }
+
+    fun addWaypointAtMapCenter() {
+        val st = _uiState.value
+        onTrackEditMapTap(st.mapCenterLat, st.mapCenterLng)
+    }
+
+    private fun pushEditUndo(points: List<LiveTrackPoint>, added: List<Pair<Double, Double>>) {
+        if (editUndoStack.size >= 30) {
+            editUndoStack.removeFirst()
+        }
+        editUndoStack.addLast(points to added)
+    }
+
+    fun undoTrackEdit() {
+        if (editUndoStack.isEmpty()) return
+        val (prevPts, prevAdded) = editUndoStack.removeLast()
+        _uiState.update {
+            it.copy(
+                editTrackDraftPoints = prevPts,
+                editAddedWaypoints = prevAdded,
+                editUndoStackSize = editUndoStack.size,
+                editSelectedVertexIndex = null
+            )
+        }
+    }
+
+    fun cancelTrackEditing() {
+        editUndoStack.clear()
+        _uiState.update {
+            it.copy(
+                isEditingTrack = false,
+                editTrackDraftPoints = emptyList(),
+                editAddedWaypoints = emptyList(),
+                editUndoStackSize = 0,
+                editSelectedVertexIndex = null
+            )
+        }
+    }
+
+    fun saveTrackEdits() {
+        val st = _uiState.value
+        val ride = st.inspectedRide ?: return
+        val draft = st.editTrackDraftPoints
+        if (draft.size < 2) {
+            _commands.tryEmit(UiCommand.ShowMessage("Нужно минимум 2 точки в треке"))
+            return
+        }
+        viewModelScope.launch {
+            val smoothed = TrackEditorEngine.subdivideLongSegments(draft, maxSegmentMeters = 22.0)
+            val updatedRide = TrackEditorEngine.recomputeRideStats(ride, smoothed)
+            repo.replaceRideTrackPoints(updatedRide, smoothed)
+            editUndoStack.clear()
+            _uiState.update { cur ->
+                if (cur.inspectedRide?.id == ride.id) {
+                    cur.copy(
+                        inspectedRide = updatedRide,
+                        inspectedRawPoints = smoothed,
+                        inspectedMatchedPoints = emptyList(),
+                        useMatchedTrackForInspection = false,
+                        isEditingTrack = false,
+                        editTrackDraftPoints = emptyList(),
+                        editAddedWaypoints = emptyList(),
+                        editUndoStackSize = 0,
+                        editSelectedVertexIndex = null
+                    )
+                } else cur
+            }
+            _commands.tryEmit(UiCommand.ShowMessage("Трек сохранён (${smoothed.size} тчк)"))
+        }
+    }
+
+    // --- Animated Ride Replay ---
+    fun openRideReplay() {
+        val st = _uiState.value
+        val pts = st.inspectedDisplayPoints
+        if (pts.size < 2) {
+            _commands.tryEmit(UiCommand.ShowMessage("Недостаточно точек для реплея"))
+            return
+        }
+        replayJob?.cancel()
+        replayElapsedMs = 0L
+        replayPrecomputedDists = RideReplayEngine.cumulativeDistances(pts)
+        val firstFrame = RideReplayEngine.sampleAtElapsed(pts, 0L, replayPrecomputedDists)
+        _uiState.update {
+            it.copy(
+                isReplayingRide = true,
+                isReplayPlaying = true,
+                replayProgress = 0f,
+                replayFollowCamera = true,
+                replayFrame = firstFrame,
+                inspectedScrubFraction = 0f,
+                inspectedFocusPoint = firstFrame.point
+            )
+        }
+        startReplayLoop()
+    }
+
+    fun toggleReplayPlayPause() {
+        val st = _uiState.value
+        if (!st.isReplayingRide) return
+        if (st.isReplayPlaying) {
+            replayJob?.cancel()
+            replayJob = null
+            _uiState.update { it.copy(isReplayPlaying = false) }
+        } else {
+            val pts = st.inspectedDisplayPoints
+            val totalDur = RideReplayEngine.totalDurationMs(pts)
+            if (replayElapsedMs >= totalDur) {
+                replayElapsedMs = 0L
+            }
+            _uiState.update { it.copy(isReplayPlaying = true) }
+            startReplayLoop()
+        }
+    }
+
+    fun restartRideReplay() {
+        val pts = _uiState.value.inspectedDisplayPoints
+        if (pts.size < 2) return
+        replayElapsedMs = 0L
+        val frame = RideReplayEngine.sampleAtElapsed(pts, 0L, replayPrecomputedDists)
+        _uiState.update {
+            it.copy(
+                replayProgress = 0f,
+                replayFrame = frame,
+                inspectedScrubFraction = 0f,
+                inspectedFocusPoint = frame.point,
+                isReplayPlaying = true
+            )
+        }
+        startReplayLoop()
+    }
+
+    fun setReplaySpeed(multiplier: Float) {
+        _uiState.update { it.copy(replaySpeedMultiplier = multiplier.coerceIn(0.5f, 100f)) }
+    }
+
+    fun seekRideReplay(fraction: Float) {
+        val pts = _uiState.value.inspectedDisplayPoints
+        if (pts.size < 2) return
+        val totalDur = RideReplayEngine.totalDurationMs(pts).coerceAtLeast(1L)
+        val clamped = fraction.coerceIn(0f, 1f)
+        replayElapsedMs = (clamped * totalDur).toLong()
+        val frame = RideReplayEngine.sampleAtElapsed(pts, replayElapsedMs, replayPrecomputedDists)
+        _uiState.update {
+            it.copy(
+                replayProgress = frame.fraction,
+                replayFrame = frame,
+                inspectedScrubFraction = frame.fraction,
+                inspectedFocusPoint = frame.point
+            )
+        }
+    }
+
+    fun toggleReplayFollowCamera(follow: Boolean) {
+        _uiState.update { it.copy(replayFollowCamera = follow) }
+    }
+
+    fun closeRideReplay() {
+        replayJob?.cancel()
+        replayJob = null
+        replayElapsedMs = 0L
+        replayPrecomputedDists = null
+        _uiState.update {
+            it.copy(
+                isReplayingRide = false,
+                isReplayPlaying = false,
+                replayProgress = 0f,
+                replayFrame = null,
+                inspectedFocusPoint = null
+            )
+        }
+    }
+
+    private fun startReplayLoop() {
+        replayJob?.cancel()
+        replayJob = viewModelScope.launch {
+            var lastTickMs = SystemClock.elapsedRealtime()
+            while (isActive) {
+                delay(33L)
+                val st = _uiState.value
+                if (!st.isReplayingRide || !st.isReplayPlaying) break
+                val pts = st.inspectedDisplayPoints
+                if (pts.size < 2) break
+                val now = SystemClock.elapsedRealtime()
+                val realDt = (now - lastTickMs).coerceIn(1L, 200L)
+                lastTickMs = now
+                val totalDur = RideReplayEngine.totalDurationMs(pts).coerceAtLeast(1L)
+                replayElapsedMs = (replayElapsedMs + (realDt * st.replaySpeedMultiplier).toLong()).coerceAtMost(totalDur)
+                val frame = RideReplayEngine.sampleAtElapsed(pts, replayElapsedMs, replayPrecomputedDists)
+                val reachedEnd = replayElapsedMs >= totalDur
+                _uiState.update {
+                    it.copy(
+                        replayProgress = frame.fraction,
+                        replayFrame = frame,
+                        inspectedScrubFraction = frame.fraction,
+                        inspectedFocusPoint = frame.point,
+                        isReplayPlaying = if (reachedEnd) false else it.isReplayPlaying
+                    )
+                }
+                if (reachedEnd) break
+            }
+        }
     }
 
     fun toggleFestiveSnow(enabled: Boolean) {
@@ -1332,6 +1728,8 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun exitRideInspection() {
+        closeRideReplay()
+        cancelTrackEditing()
         _uiState.update {
             it.copy(
                 inspectedRide = null,
@@ -1339,7 +1737,8 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
                 inspectedMatchedPoints = emptyList(),
                 inspectedTrackPlays = emptyList(),
                 inspectedScrubFraction = null,
-                inspectedFocusPoint = null
+                inspectedFocusPoint = null,
+                isExpandedChartsOpen = false
             )
         }
     }

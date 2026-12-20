@@ -130,7 +130,18 @@ fun ScooterMapView(
     heatmapTracks: List<List<LiveTrackPoint>> = emptyList(),
     gpxGuidePoints: List<Pair<Double, Double>> = emptyList(),
     navRoutePoints: List<Pair<Double, Double>> = emptyList(),
+    navAltRoutePolylines: List<List<Pair<Double, Double>>> = emptyList(),
+    navBoundsNonce: Int = 0,
     navDestPoint: Pair<Double, Double>? = null,
+    isEditingTrack: Boolean = false,
+    editVertices: List<Pair<Double, Double>> = emptyList(),
+    editAddedVertices: List<Pair<Double, Double>> = emptyList(),
+    isReplayingRide: Boolean = false,
+    replayPosition: LiveTrackPoint? = null,
+    replaySpeedKmh: Float = 0f,
+    replayAccelMs2: Float = 0f,
+    replayFollowCamera: Boolean = false,
+    onReplayUserPan: () -> Unit = {},
     musicPins: List<MapMusicPin> = emptyList(),
     inspectedFocusPoint: LiveTrackPoint? = null,
     focusCameraNonce: Int = 0,
@@ -145,6 +156,7 @@ fun ScooterMapView(
     currentSpeedKmh: Float = 0f,
     currentAccelMs2: Float = 0f,
     enableMotionEffects: Boolean = true,
+    onMapTap: (Double, Double) -> Unit = { _, _ -> },
     onMapLongClick: (Double, Double) -> Unit = { _, _ -> },
     onTrafficStatusMessage: (String) -> Unit = {},
     onTiltChangedFromMap: (Boolean) -> Unit = {}
@@ -160,7 +172,11 @@ fun ScooterMapView(
     val latestCameraMode by rememberUpdatedState(cameraMode)
     val latestOnUserGesture by rememberUpdatedState(onUserGestureInterruptFollow)
     val latestOnCenterChanged by rememberUpdatedState(onMapCenterChanged)
+    val latestOnMapTap by rememberUpdatedState(onMapTap)
     val latestOnMapLongClick by rememberUpdatedState(onMapLongClick)
+    val latestOnReplayUserPan by rememberUpdatedState(onReplayUserPan)
+    val latestIsReplaying by rememberUpdatedState(isReplayingRide)
+    val latestReplayFollow by rememberUpdatedState(replayFollowCamera)
     val latestOnTiltChanged by rememberUpdatedState(onTiltChangedFromMap)
     val latestIs3dTilt by rememberUpdatedState(is3dTiltActive)
     val latestAccentInt by rememberUpdatedState(accentColorInt)
@@ -183,6 +199,7 @@ fun ScooterMapView(
     var styleRetryNonce by remember { mutableIntStateOf(0) }
     var styleLoadFailures by remember { mutableIntStateOf(0) }
     var hasCenteredOnRealUser by remember { mutableStateOf(false) }
+    var lastFittedRideId by remember { mutableStateOf<Long?>(null) }
     var isDestroyed by remember { mutableStateOf(false) }
 
     // Animated rider state for smooth interpolation between GPS ticks
@@ -324,7 +341,9 @@ fun ScooterMapView(
             configureMapUiAndListeners(
                 map = mlMap,
                 onGesture = {
-                    if (latestCameraMode != CameraMode.FREE) {
+                    if (latestIsReplaying && latestReplayFollow) {
+                        latestOnReplayUserPan()
+                    } else if (latestCameraMode != CameraMode.FREE) {
                         latestOnUserGesture()
                     }
                 },
@@ -334,6 +353,9 @@ fun ScooterMapView(
                         latestOnCenterChanged(target.latitude, target.longitude)
                     }
                     latestOnTiltChanged(mlMap.cameraPosition.tilt > 18.0)
+                },
+                onClick = { lat, lng ->
+                    latestOnMapTap(lat, lng)
                 },
                 onLongClick = { lat, lng ->
                     latestOnMapLongClick(lat, lng)
@@ -462,18 +484,20 @@ fun ScooterMapView(
     }
 
     // Dynamic headlight intensity with speed & rear crimson brake-light on hard deceleration
-    LaunchedEffect(activeStyle, currentSpeedKmh, currentAccelMs2, enableMotionEffects) {
+    val effectiveSpeed = if (isReplayingRide) replaySpeedKmh else currentSpeedKmh
+    val effectiveAccel = if (isReplayingRide) replayAccelMs2 else currentAccelMs2
+    LaunchedEffect(activeStyle, effectiveSpeed, effectiveAccel, enableMotionEffects) {
         val style = activeStyle ?: return@LaunchedEffect
         if (!style.isFullyLoaded) return@LaunchedEffect
-        val beamOpacity = if (!enableMotionEffects) 0f else (0.38f + (currentSpeedKmh / 65f).coerceIn(0f, 1f) * 0.52f)
-        val isBraking = enableMotionEffects && currentAccelMs2 < -0.55f
+        val beamOpacity = if (!enableMotionEffects) 0f else (0.38f + (effectiveSpeed / 65f).coerceIn(0f, 1f) * 0.52f)
+        val isBraking = enableMotionEffects && effectiveAccel < -0.55f
         style.getLayerAs<SymbolLayer>(LAYER_RIDER_CONE)?.setProperties(
             iconOpacity(beamOpacity),
             visibility(if (enableMotionEffects) Property.VISIBLE else Property.NONE)
         )
         style.getLayerAs<SymbolLayer>(LAYER_RIDER_BRAKE)?.setProperties(
             visibility(if (isBraking) Property.VISIBLE else Property.NONE),
-            iconOpacity(if (isBraking) ((-currentAccelMs2 - 0.35f) / 1.8f).coerceIn(0.45f, 1f) else 0f)
+            iconOpacity(if (isBraking) ((-effectiveAccel - 0.35f) / 1.8f).coerceIn(0.45f, 1f) else 0f)
         )
     }
 
@@ -544,12 +568,22 @@ fun ScooterMapView(
         source.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(coords)))
     }
 
-    // Active A->B Navigator route overlay
-    LaunchedEffect(activeStyle, navRoutePoints, navDestPoint) {
+    // Active A->B Navigator route + alternative routes overlay
+    LaunchedEffect(activeStyle, navRoutePoints, navAltRoutePolylines, navDestPoint) {
         val style = activeStyle ?: return@LaunchedEffect
         if (!style.isFullyLoaded) return@LaunchedEffect
+        val altSource = style.getSourceAs<GeoJsonSource>(SOURCE_NAV_ALT_ROUTES)
         val lineSource = style.getSourceAs<GeoJsonSource>(SOURCE_NAV_ROUTE)
         val destSource = style.getSourceAs<GeoJsonSource>(SOURCE_NAV_DEST)
+        if (navAltRoutePolylines.isEmpty()) {
+            altSource?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+        } else {
+            val altFeatures = navAltRoutePolylines.mapNotNull { poly ->
+                if (poly.size < 2) null
+                else Feature.fromGeometry(LineString.fromLngLats(poly.map { (lat, lng) -> Point.fromLngLat(lng, lat) }))
+            }
+            altSource?.setGeoJson(FeatureCollection.fromFeatures(altFeatures))
+        }
         if (navRoutePoints.size < 2) {
             lineSource?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
         } else {
@@ -561,6 +595,54 @@ fun ScooterMapView(
         } else {
             destSource?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(navDestPoint.second, navDestPoint.first)))
         }
+    }
+
+    // Fit bounds when new multi-route navigator options arrive
+    LaunchedEffect(mapLibreMap, navBoundsNonce) {
+        if (navBoundsNonce <= 0) return@LaunchedEffect
+        val map = mapLibreMap ?: return@LaunchedEffect
+        val allPts = buildList {
+            addAll(navRoutePoints)
+            navAltRoutePolylines.forEach { addAll(it) }
+        }
+        if (allPts.size < 2) return@LaunchedEffect
+        val builder = LatLngBounds.Builder()
+        allPts.forEach { (lat, lng) -> builder.include(LatLng(lat, lng)) }
+        val sidePad = with(density) { 44.dp.roundToPx() }
+        val topPad = statusBarTopPx + with(density) { 74.dp.roundToPx() }
+        val bottomPad = with(density) { 360.dp.roundToPx() }
+        runCatching {
+            map.animateCamera(
+                CameraUpdateFactory.newLatLngBounds(builder.build(), sidePad, topPad, sidePad, bottomPad),
+                650
+            )
+        }
+    }
+
+    // Track editor vertices overlay
+    LaunchedEffect(activeStyle, isEditingTrack, editVertices, editAddedVertices) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        val src = style.getSourceAs<GeoJsonSource>(SOURCE_EDIT_VERTICES) ?: return@LaunchedEffect
+        val addedSrc = style.getSourceAs<GeoJsonSource>(SOURCE_EDIT_ADDED) ?: return@LaunchedEffect
+        if (!isEditingTrack) {
+            src.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+            addedSrc.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+            return@LaunchedEffect
+        }
+        val step = ((editVertices.size - 1) / 110).coerceAtLeast(1)
+        val sampled = ArrayList<Feature>()
+        var i = 0
+        while (i < editVertices.size) {
+            val (lat, lng) = editVertices[i]
+            sampled.add(Feature.fromGeometry(Point.fromLngLat(lng, lat)))
+            i += step
+        }
+        src.setGeoJson(FeatureCollection.fromFeatures(sampled))
+        val addedFeats = editAddedVertices.map { (lat, lng) ->
+            Feature.fromGeometry(Point.fromLngLat(lng, lat))
+        }
+        addedSrc.setGeoJson(FeatureCollection.fromFeatures(addedFeats))
     }
 
     // Music pin markers on inspected ride
@@ -578,17 +660,53 @@ fun ScooterMapView(
         source.setGeoJson(FeatureCollection.fromFeatures(features))
     }
 
-    // Scrubbing / soundtrack focus marker
-    LaunchedEffect(activeStyle, inspectedFocusPoint) {
+    // Scrubbing / soundtrack focus marker (hidden during animated replay so user's marker shines)
+    LaunchedEffect(activeStyle, inspectedFocusPoint, isReplayingRide) {
         val style = activeStyle ?: return@LaunchedEffect
         if (!style.isFullyLoaded) return@LaunchedEffect
         val source = style.getSourceAs<GeoJsonSource>(SOURCE_SCRUB) ?: return@LaunchedEffect
-        if (inspectedFocusPoint == null) {
+        if (inspectedFocusPoint == null || isReplayingRide) {
             source.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
         } else {
             source.setGeoJson(
                 Feature.fromGeometry(Point.fromLngLat(inspectedFocusPoint.longitude, inspectedFocusPoint.latitude))
             )
+        }
+    }
+
+    // Animated ride replay marker update (renders user's selected Курсор / Точка / Своё фото!)
+    val lastReplayCamMs = remember { object { var value = 0L } }
+    LaunchedEffect(activeStyle, mapLibreMap, inspectedRideId, isReplayingRide, replayPosition, replayFollowCamera) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        if (inspectedRideId != null && isReplayingRide && replayPosition != null) {
+            riderAnimHolder.animator?.cancel()
+            riderAnimHolder.currentLat = replayPosition.latitude
+            riderAnimHolder.currentLng = replayPosition.longitude
+            riderAnimHolder.currentBearing = replayPosition.bearingDeg
+            updateRiderSource(style, replayPosition.latitude, replayPosition.longitude, replayPosition.bearingDeg)
+
+            val map = mapLibreMap
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (map != null && replayFollowCamera && (now - lastReplayCamMs.value >= 160L)) {
+                lastReplayCamMs.value = now
+                val cur = map.cameraPosition
+                val viewH = mapView.height.toDouble().coerceAtLeast(800.0)
+                map.easeCamera(
+                    CameraUpdateFactory.newCameraPosition(
+                        CameraPosition.Builder()
+                            .target(LatLng(replayPosition.latitude, replayPosition.longitude))
+                            .zoom(cur.zoom)
+                            .tilt(cur.tilt)
+                            .bearing(if (latestIs3dTilt) replayPosition.bearingDeg.toDouble() else cur.bearing)
+                            .padding(0.0, 0.0, 0.0, viewH * 0.16)
+                            .build()
+                    ),
+                    155
+                )
+            }
+        } else if (inspectedRideId != null && !isReplayingRide) {
+            style.getSourceAs<GeoJsonSource>(SOURCE_RIDER)?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
         }
     }
 
@@ -747,10 +865,17 @@ fun ScooterMapView(
         )
     }
 
-    // Fit LatLngBounds when inspecting a saved ride in History (with bottom padding for sheet!)
-    LaunchedEffect(mapLibreMap, inspectedRideId, inspectedRidePoints, inspectedSheetBottomPaddingPx) {
+    // Fit LatLngBounds ONLY once per newly inspected ride (never hijacks camera during Edit or Replay!)
+    LaunchedEffect(mapLibreMap, inspectedRideId, isEditingTrack, isReplayingRide) {
+        if (inspectedRideId == null) {
+            lastFittedRideId = null
+            return@LaunchedEffect
+        }
+        if (isEditingTrack || isReplayingRide) return@LaunchedEffect
+        if (lastFittedRideId == inspectedRideId) return@LaunchedEffect
         val map = mapLibreMap ?: return@LaunchedEffect
-        if (inspectedRideId == null || inspectedRidePoints.isEmpty()) return@LaunchedEffect
+        if (inspectedRidePoints.isEmpty()) return@LaunchedEffect
+        lastFittedRideId = inspectedRideId
 
         val sidePad = with(density) { 48.dp.roundToPx() }
         val topPad = statusBarTopPx + with(density) { 76.dp.roundToPx() }
@@ -801,6 +926,7 @@ private fun configureMapUiAndListeners(
     map: MapLibreMap,
     onGesture: () -> Unit,
     onCameraIdle: () -> Unit,
+    onClick: (Double, Double) -> Unit,
     onLongClick: (Double, Double) -> Unit
 ) {
     map.uiSettings.apply {
@@ -818,6 +944,10 @@ private fun configureMapUiAndListeners(
     }
     map.addOnCameraIdleListener {
         onCameraIdle()
+    }
+    map.addOnMapClickListener { point ->
+        onClick(point.latitude, point.longitude)
+        false
     }
     map.addOnMapLongClickListener { point ->
         onLongClick(point.latitude, point.longitude)
@@ -1073,7 +1203,21 @@ private fun setupStyleLayers(style: Style, accentColorInt: Int, isLightStyle: Bo
         )
     }
 
-    // 2d. Active A->B navigator route & destination marker (below rider beacon)
+    // 2d. Active A->B navigator route + alternatives & destination marker (below rider beacon)
+    if (style.getSource(SOURCE_NAV_ALT_ROUTES) == null) {
+        style.addSource(GeoJsonSource(SOURCE_NAV_ALT_ROUTES))
+    }
+    if (style.getLayer(LAYER_NAV_ALT_ROUTES) == null) {
+        style.addLayer(
+            LineLayer(LAYER_NAV_ALT_ROUTES, SOURCE_NAV_ALT_ROUTES).withProperties(
+                lineWidth(4.5f),
+                lineColor(Color.parseColor("#94A3B8")),
+                lineOpacity(0.62f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
     if (style.getSource(SOURCE_NAV_ROUTE) == null) {
         style.addSource(GeoJsonSource(SOURCE_NAV_ROUTE))
     }
@@ -1109,6 +1253,35 @@ private fun setupStyleLayers(style: Style, accentColorInt: Int, isLightStyle: Bo
                 circleColor(Color.parseColor("#38BDF8")),
                 circleStrokeColor(Color.WHITE),
                 circleStrokeWidth(2.8f)
+            )
+        )
+    }
+
+    // 2e. Track editor vertices & newly added artificial GPS waypoints
+    if (style.getSource(SOURCE_EDIT_VERTICES) == null) {
+        style.addSource(GeoJsonSource(SOURCE_EDIT_VERTICES))
+    }
+    if (style.getLayer(LAYER_EDIT_VERTICES) == null) {
+        style.addLayer(
+            CircleLayer(LAYER_EDIT_VERTICES, SOURCE_EDIT_VERTICES).withProperties(
+                circleRadius(4f),
+                circleColor(Color.parseColor("#E2E8F0")),
+                circleOpacity(0.65f),
+                circleStrokeColor(Color.parseColor("#0B0F17")),
+                circleStrokeWidth(1.2f)
+            )
+        )
+    }
+    if (style.getSource(SOURCE_EDIT_ADDED) == null) {
+        style.addSource(GeoJsonSource(SOURCE_EDIT_ADDED))
+    }
+    if (style.getLayer(LAYER_EDIT_ADDED) == null) {
+        style.addLayer(
+            CircleLayer(LAYER_EDIT_ADDED, SOURCE_EDIT_ADDED).withProperties(
+                circleRadius(7f),
+                circleColor(Color.parseColor("#22C55E")),
+                circleStrokeColor(Color.WHITE),
+                circleStrokeWidth(2.2f)
             )
         )
     }
@@ -1305,11 +1478,18 @@ private const val LAYER_HEATMAP_CORE = "volt-heatmap-core"
 private const val SOURCE_GPX_GUIDE = "volt-gpx-guide-source"
 private const val LAYER_GPX_GUIDE = "volt-gpx-guide"
 
+private const val SOURCE_NAV_ALT_ROUTES = "volt-nav-alt-routes-source"
+private const val LAYER_NAV_ALT_ROUTES = "volt-nav-alt-routes-layer"
 private const val SOURCE_NAV_ROUTE = "volt-nav-route-source"
 private const val LAYER_NAV_ROUTE_CASING = "volt-nav-route-casing"
 private const val LAYER_NAV_ROUTE_LINE = "volt-nav-route-line"
 private const val SOURCE_NAV_DEST = "volt-nav-dest-source"
 private const val LAYER_NAV_DEST = "volt-nav-dest"
+
+private const val SOURCE_EDIT_VERTICES = "volt-edit-vertices-source"
+private const val LAYER_EDIT_VERTICES = "volt-edit-vertices-layer"
+private const val SOURCE_EDIT_ADDED = "volt-edit-added-source"
+private const val LAYER_EDIT_ADDED = "volt-edit-added-layer"
 
 private const val SOURCE_MUSIC_PINS = "volt-music-pins-source"
 private const val LAYER_MUSIC_PINS = "volt-music-pins"

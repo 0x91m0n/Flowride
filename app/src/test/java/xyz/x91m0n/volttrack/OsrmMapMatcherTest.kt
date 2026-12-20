@@ -1,6 +1,7 @@
 package xyz.x91m0n.volttrack
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import xyz.x91m0n.volttrack.domain.model.LiveTrackPoint
@@ -61,5 +62,38 @@ class OsrmMapMatcherTest {
         assertTrue(chunks.size >= 3)
         assertEquals(55, chunks.first().size)
         assertEquals(pts.last().timestampMs, chunks.last().last().timestampMs)
+    }
+
+    @Test
+    fun rejectsBridgeDetourLoopAndAcceptsCleanMatch() {
+        val rawChunk = listOf(
+            LiveTrackPoint(1000L, 57.15200, 65.52700),
+            LiveTrackPoint(2000L, 57.15200, 65.52780),
+            LiveTrackPoint(3000L, 57.15200, 65.52860)
+        )
+        // Clean straight match closely following raw GPS
+        val cleanMatch = listOf(
+            57.15202 to 65.52702,
+            57.15202 to 65.52782,
+            57.15202 to 65.52862
+        )
+        assertTrue(OsrmMapMatcher.isMatchedChunkSane(rawChunk, cleanMatch))
+
+        // Overpass detour loop jumping ~160m north to ramp and back
+        val detourMatch = listOf(
+            57.15200 to 65.52700,
+            57.15350 to 65.52780,
+            57.15200 to 65.52860
+        )
+        assertFalse(OsrmMapMatcher.isMatchedChunkSane(rawChunk, detourMatch))
+
+        // Duplicate same-second timestamps become strictly increasing
+        val sameSecond = listOf(
+            LiveTrackPoint(10_000L, 57.1520, 65.5270),
+            LiveTrackPoint(10_400L, 57.1521, 65.5271),
+            LiveTrackPoint(10_800L, 57.1522, 65.5272)
+        )
+        val ts = OsrmMapMatcher.buildStrictlyIncreasingTimestamps(sameSecond)
+        assertEquals(listOf(10L, 11L, 12L), ts)
     }
 }

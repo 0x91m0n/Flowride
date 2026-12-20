@@ -11,7 +11,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 class RideTelemetryEngine(
-    private val maxAccuracyMeters: Float = 20f,
+    private val maxAccuracyMeters: Float = 45f,
     private val driftThresholdKmh: Float = 1.8f,
     private val autoPauseResumeThresholdKmh: Float = 3.5f,
     private val maxPlausibleSpeedKmh: Float = 120f,
@@ -26,6 +26,8 @@ class RideTelemetryEngine(
     private var lastTickWallMs: Long = 0L
     private var lastMovingWallMs: Long = 0L
     private var lastValidPoint: LiveTrackPoint? = null
+    private var pendingJumpAnchor: LiveTrackPoint? = null
+    private var consecutiveJumpCount: Int = 0
     private var lastAcceptedRawTimestampMs: Long = 0L
 
     private var totalActiveDurationMs: Long = 0L
@@ -90,6 +92,8 @@ class RideTelemetryEngine(
             lastTickWallMs = nowMs
             lastMovingWallMs = nowMs
             lastValidPoint = null // avoid bridging pause gap
+            pendingJumpAnchor = null
+            consecutiveJumpCount = 0
         }
         return snapshot()
     }
@@ -216,8 +220,22 @@ class RideTelemetryEngine(
             currentHeartRateBpm = heartRateBpm
         }
 
-        // Reject noisy GPS fixes
+        // Reject noisy GPS fixes from track/distance, but keep map marker responsive on coarse urban fixes (<= 85m)
         if (accuracyMeters > maxAccuracyMeters) {
+            if (accuracyMeters <= 85f) {
+                val coarseMarker = LiveTrackPoint(
+                    timestampMs = timestampMs,
+                    latitude = latitude,
+                    longitude = longitude,
+                    altitudeMeters = altitudeMeters,
+                    speedKmh = currentSpeedKmh,
+                    smoothedSpeedKmh = currentSpeedKmh,
+                    bearingDeg = bearingDeg ?: lastValidPoint?.bearingDeg ?: 0f,
+                    accuracyMeters = accuracyMeters,
+                    heartRateBpm = heartRateBpm
+                )
+                return ProcessResult(null, snapshot(overridePosition = coarseMarker))
+            }
             return ProcessResult(null, snapshot())
         }
 
@@ -266,11 +284,43 @@ class RideTelemetryEngine(
             else -> computedSpeedKmh
         }
 
-        // Reject impossible GPS teleport spikes
+        // Reject impossible GPS teleport spikes, but re-anchor after 3 consistent fixes
+        // so a stale initial fix can never permanently deadlock recording.
         if (prev != null && (computedSpeedKmh > maxPlausibleSpeedKmh || rawSpeedKmh > maxPlausibleSpeedKmh)) {
+            val candidatePoint = LiveTrackPoint(
+                timestampMs = timestampMs,
+                latitude = latitude,
+                longitude = longitude,
+                altitudeMeters = altitudeMeters,
+                speedKmh = 0f,
+                smoothedSpeedKmh = 0f,
+                bearingDeg = bearingDeg ?: prev.bearingDeg,
+                accuracyMeters = accuracyMeters,
+                heartRateBpm = heartRateBpm
+            )
+            val anchor = pendingJumpAnchor
+            if (anchor != null &&
+                SpeedGradientBuilder.haversineMeters(anchor.latitude, anchor.longitude, latitude, longitude) <= 50.0
+            ) {
+                consecutiveJumpCount++
+                pendingJumpAnchor = candidatePoint
+            } else {
+                consecutiveJumpCount = 1
+                pendingJumpAnchor = candidatePoint
+            }
+            if (consecutiveJumpCount >= 3) {
+                lastValidPoint = candidatePoint
+                lastAcceptedRawTimestampMs = timestampMs
+                pendingJumpAnchor = null
+                consecutiveJumpCount = 0
+                speedWindow.clear()
+                return ProcessResult(null, snapshot(overridePosition = candidatePoint))
+            }
             return ProcessResult(null, snapshot())
         }
 
+        pendingJumpAnchor = null
+        consecutiveJumpCount = 0
         lastAcceptedRawTimestampMs = timestampMs
 
         // Auto-resume check when auto-paused
@@ -428,6 +478,8 @@ class RideTelemetryEngine(
         lastTickWallMs = 0L
         lastMovingWallMs = 0L
         lastValidPoint = null
+        pendingJumpAnchor = null
+        consecutiveJumpCount = 0
         lastAcceptedRawTimestampMs = 0L
         totalActiveDurationMs = 0L
         movingDurationMs = 0L

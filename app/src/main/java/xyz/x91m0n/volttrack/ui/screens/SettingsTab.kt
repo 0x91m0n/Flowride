@@ -118,7 +118,7 @@ private enum class SettingsSection(val id: String, val searchBlob: String) {
     MAP("map", "карта стиль день ночь 3d здания пробки яндекс mapkit osm офлайн район город"),
     MARKER_DASH("marker_dash", "указатель курсор точка фото приборка спидометр скорость лимит драг замер разгон эффекты фара стоп сигнал пульсация"),
     WEATHER_MUSIC("weather_music", "погода яндекс open-meteo снег музыка плеер скипы приватные зоны обрезка gpx"),
-    BATTERY_PERMS("battery_perms", "батарея вольтаж одометр пробег ёмкость банки автопауза светофор разрешения права геолокация фон"),
+    BATTERY_PERMS("battery_perms", "батарея вольтаж одометр пробег ёмкость банки автопауза светофор разрешения права геолокация фон физическая активность движение"),
     UPDATES_FEEDBACK("updates_feedback", "обновления версия github автообновление apk обратная связь telegram телеграм gnomecore баг идея вопрос отзыв"),
     ADVANCED("advanced", "дополнительно gpx маршрут резервная копия бэкап экспорт импорт webhook tasker nfc debug тест часы браслет mi band ble пульс health connect")
 }
@@ -218,6 +218,9 @@ fun SettingsTabContent(
     val hasBg = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
     val hasNotif = if (Build.VERSION.SDK_INT >= 33) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    } else true
+    val hasActivity = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED
     } else true
     val hasBt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
@@ -769,12 +772,13 @@ fun SettingsTabContent(
                 HorizontalDivider(thickness = 1.dp, color = palette.border)
                 PermRow("Геолокация (Точная)", hasFine)
                 PermRow("Геолокация (Всегда в фоне)", hasBg)
+                PermRow("Физическая активность (стабильный GPS)", hasActivity)
                 PermRow("Уведомления шторки", hasNotif)
                 PermRow("Bluetooth (Mi Band / HR)", hasBt)
                 PermRow("Без ограничений батареи", ignoringBattery)
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!hasFine || !hasBg || !hasNotif) {
+                    if (!hasFine || !hasBg || !hasNotif || !hasActivity) {
                         OledActionButton(
                             text = "Выдать права",
                             onClick = onRequestPermissions,

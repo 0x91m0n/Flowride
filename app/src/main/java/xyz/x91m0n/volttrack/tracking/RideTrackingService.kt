@@ -9,20 +9,29 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.Granularity
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import xyz.x91m0n.volttrack.MainActivity
 import xyz.x91m0n.volttrack.R
@@ -34,8 +43,14 @@ import xyz.x91m0n.volttrack.domain.model.TrackingStatus
 class RideTrackingService : LifecycleService() {
 
     private lateinit var fusedClient: FusedLocationProviderClient
+    private lateinit var locationManager: LocationManager
     private lateinit var notificationManager: NotificationManager
+    private var wakeLock: PowerManager.WakeLock? = null
+
     private var locationUpdatesActive = false
+    private var hardwareGpsRegistered = false
+    private var lastFusedElapsedMs = 0L
+    private var lastDeliveredElapsedMs = 0L
     private var lastNotifElapsedMs = 0L
     private var lastNotifStatus: TrackingStatus? = null
 
@@ -45,14 +60,26 @@ class RideTrackingService : LifecycleService() {
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             result.locations.forEach { loc ->
-                coordinator.onGpsLocation(loc)
+                handleLocationSample(loc, fromFused = true)
             }
         }
+    }
+
+    private val hardwareGpsListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            handleLocationSample(location, fromFused = false)
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+        override fun onProviderEnabled(provider: String) = Unit
+        override fun onProviderDisabled(provider: String) = Unit
     }
 
     override fun onCreate() {
         super.onCreate()
         fusedClient = LocationServices.getFusedLocationProviderClient(this)
+        locationManager = getSystemService(LocationManager::class.java)
         notificationManager = getSystemService(NotificationManager::class.java)
         ensureChannel()
 
@@ -66,6 +93,23 @@ class RideTrackingService : LifecycleService() {
                         lastNotifStatus = state.status
                         notificationManager.notify(NOTIFICATION_ID, buildNotification(state))
                     }
+                }
+            }
+        }
+
+        // Watchdog: re-register both Fused and hardware GPS if OEM/GMS stalls updates
+        lifecycleScope.launch {
+            while (isActive) {
+                delay(GPS_WATCHDOG_INTERVAL_MS)
+                val nowElapsed = SystemClock.elapsedRealtime()
+                if (locationUpdatesActive &&
+                    coordinator.telemetry.value.status == TrackingStatus.RECORDING &&
+                    lastDeliveredElapsedMs > 0L &&
+                    nowElapsed - lastDeliveredElapsedMs > GPS_STALL_THRESHOLD_MS
+                ) {
+                    Log.w(TAG, "GPS stall detected (${nowElapsed - lastDeliveredElapsedMs}ms), restarting providers")
+                    stopLocationProviders()
+                    registerLocationProviders()
                 }
             }
         }
@@ -85,6 +129,113 @@ class RideTrackingService : LifecycleService() {
         return START_STICKY
     }
 
+    private fun handleLocationSample(loc: Location, fromFused: Boolean) {
+        val nowNanos = SystemClock.elapsedRealtimeNanos()
+        if (loc.elapsedRealtimeNanos > 0L) {
+            val ageMs = (nowNanos - loc.elapsedRealtimeNanos) / 1_000_000L
+            if (ageMs > MAX_FIX_AGE_MS) {
+                return
+            }
+        }
+
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (fromFused) {
+            lastFusedElapsedMs = nowElapsed
+            if (nowElapsed - lastDeliveredElapsedMs >= 180L) {
+                lastDeliveredElapsedMs = nowElapsed
+                coordinator.onGpsLocation(loc)
+            }
+        } else {
+            val fusedTimedOut = nowElapsed - lastFusedElapsedMs >= 1200L
+            val accurateFastTick = nowElapsed - lastDeliveredElapsedMs >= 450L &&
+                loc.hasAccuracy() && loc.accuracy <= 15f
+            if (fusedTimedOut || accurateFastTick) {
+                lastDeliveredElapsedMs = nowElapsed
+                coordinator.onGpsLocation(loc)
+            }
+        }
+    }
+
+    private fun acquireWakeLock() {
+        val existing = wakeLock
+        if (existing != null && existing.isHeld) return
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        wakeLock = pm.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "Flowride:RideTrackingWakeLock"
+        ).apply {
+            setReferenceCounted(false)
+            runCatching { acquire(WAKE_LOCK_TIMEOUT_MS) }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { wl ->
+            runCatching {
+                if (wl.isHeld) wl.release()
+            }
+        }
+        wakeLock = null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun registerLocationProviders() {
+        val hasFine = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return
+
+        val nowElapsed = SystemClock.elapsedRealtime()
+        lastDeliveredElapsedMs = nowElapsed
+        lastFusedElapsedMs = 0L
+
+        val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 500L)
+            .setMinUpdateIntervalMillis(250L)
+            .setMinUpdateDistanceMeters(0f)
+            .setGranularity(Granularity.GRANULARITY_FINE)
+            .setMaxUpdateDelayMillis(0L)
+            .setWaitForAccurateLocation(false)
+            .build()
+        runCatching {
+            fusedClient.requestLocationUpdates(req, locationCallback, Looper.getMainLooper())
+        }.onFailure { err ->
+            Log.w(TAG, "Fused location request failed: ${err.message}")
+        }
+
+        if (hasFine && !hardwareGpsRegistered) {
+            runCatching {
+                if (locationManager.allProviders.contains(LocationManager.GPS_PROVIDER)) {
+                    locationManager.requestLocationUpdates(
+                        LocationManager.GPS_PROVIDER,
+                        500L,
+                        0f,
+                        hardwareGpsListener,
+                        Looper.getMainLooper()
+                    )
+                    hardwareGpsRegistered = true
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Hardware GPS request failed: ${err.message}")
+            }
+        }
+
+        locationUpdatesActive = true
+    }
+
+    private fun stopLocationProviders() {
+        if (locationUpdatesActive) {
+            runCatching { fusedClient.removeLocationUpdates(locationCallback) }
+            locationUpdatesActive = false
+        }
+        if (hardwareGpsRegistered) {
+            runCatching { locationManager.removeUpdates(hardwareGpsListener) }
+            hardwareGpsRegistered = false
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun startForegroundTracking() {
         val hasFine = ContextCompat.checkSelfPermission(
@@ -99,6 +250,8 @@ class RideTrackingService : LifecycleService() {
             return
         }
 
+        acquireWakeLock()
+
         val notification = buildNotification(coordinator.telemetry.value)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceCompat.startForeground(
@@ -112,30 +265,20 @@ class RideTrackingService : LifecycleService() {
         }
 
         if (!locationUpdatesActive) {
-            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 500L)
-                .setMinUpdateIntervalMillis(250L)
-                .setMinUpdateDistanceMeters(0f)
-                .setWaitForAccurateLocation(false)
-                .build()
-            fusedClient.requestLocationUpdates(req, locationCallback, Looper.getMainLooper())
-            locationUpdatesActive = true
+            registerLocationProviders()
         }
     }
 
     private fun stopForegroundAndSelf() {
-        if (locationUpdatesActive) {
-            fusedClient.removeLocationUpdates(locationCallback)
-            locationUpdatesActive = false
-        }
+        stopLocationProviders()
+        releaseWakeLock()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
-        if (locationUpdatesActive) {
-            fusedClient.removeLocationUpdates(locationCallback)
-            locationUpdatesActive = false
-        }
+        stopLocationProviders()
+        releaseWakeLock()
         super.onDestroy()
     }
 
@@ -216,6 +359,12 @@ class RideTrackingService : LifecycleService() {
     }
 
     companion object {
+        private const val TAG = "FlowrideGPS"
+        private const val MAX_FIX_AGE_MS = 6_000L
+        private const val WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L
+        private const val GPS_WATCHDOG_INTERVAL_MS = 15_000L
+        private const val GPS_STALL_THRESHOLD_MS = 12_000L
+
         const val CHANNEL_ID = "volttrack_ride_channel"
         const val NOTIFICATION_ID = 4001
 

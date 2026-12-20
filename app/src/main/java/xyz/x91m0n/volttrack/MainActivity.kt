@@ -70,6 +70,7 @@ import xyz.x91m0n.volttrack.ui.VoltTrackViewModel
 import xyz.x91m0n.volttrack.ui.components.SnowfallOverlay
 import xyz.x91m0n.volttrack.ui.screens.DashModeScreen
 import xyz.x91m0n.volttrack.ui.screens.DragModeScreen
+import xyz.x91m0n.volttrack.ui.screens.ExpandedChartsOverlay
 import xyz.x91m0n.volttrack.ui.screens.ExpandedMusicPlayerOverlay
 import xyz.x91m0n.volttrack.ui.screens.HistoryTabContent
 import xyz.x91m0n.volttrack.ui.screens.MaintenanceTabContent
@@ -77,9 +78,11 @@ import xyz.x91m0n.volttrack.ui.screens.MapHudOverlay
 import xyz.x91m0n.volttrack.ui.screens.NowPlayingBar
 import xyz.x91m0n.volttrack.ui.screens.PrivacyZonePickerOverlay
 import xyz.x91m0n.volttrack.ui.screens.RideDetailSheet
+import xyz.x91m0n.volttrack.ui.screens.RideReplayBar
 import xyz.x91m0n.volttrack.ui.screens.SettingsTabContent
 import xyz.x91m0n.volttrack.ui.screens.SheetDetent
 import xyz.x91m0n.volttrack.ui.screens.TelemetrySheetContent
+import xyz.x91m0n.volttrack.ui.screens.TrackEditorOverlay
 import xyz.x91m0n.volttrack.ui.screens.VoltageModal
 import xyz.x91m0n.volttrack.ui.screens.WeatherDetailOverlay
 import xyz.x91m0n.volttrack.ui.screens.YearWrappedOverlay
@@ -107,6 +110,9 @@ class MainActivity : ComponentActivity() {
             BackHandler(enabled = true) {
                 when {
                     state.voltageModal != null -> viewModel.dismissVoltageModal()
+                    state.isExpandedChartsOpen -> viewModel.closeExpandedCharts()
+                    state.isEditingTrack -> viewModel.cancelTrackEditing()
+                    state.isReplayingRide -> viewModel.closeRideReplay()
                     state.isWeatherDetailOpen -> viewModel.setWeatherDetailOpen(false)
                     state.isYearWrappedOpen -> viewModel.setYearWrappedOpen(false)
                     state.isMusicPlayerExpanded -> viewModel.setMusicPlayerExpanded(false)
@@ -114,6 +120,7 @@ class MainActivity : ComponentActivity() {
                     state.isDashMode -> viewModel.setDashMode(false)
                     state.isPickingPrivacyZone -> viewModel.cancelPrivacyZonePicker()
                     state.isRouteSearchOpen -> viewModel.setRouteSearchOpen(false)
+                    state.isSelectingNavRoute -> viewModel.clearActiveRoute()
                     state.pendingLongPressTarget != null -> viewModel.dismissLongPressTarget()
                     hudMenuExpanded -> hudMenuExpanded = false
                     state.inspectedRide != null -> viewModel.exitRideInspection()
@@ -262,6 +269,9 @@ class MainActivity : ComponentActivity() {
                 val list = buildList {
                     add(Manifest.permission.ACCESS_FINE_LOCATION)
                     add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        add(Manifest.permission.ACTIVITY_RECOGNITION)
+                    }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         add(Manifest.permission.POST_NOTIFICATIONS)
                     }
@@ -348,8 +358,16 @@ class MainActivity : ComponentActivity() {
                             heatmapTracks = state.heatmapTracks,
                             gpxGuidePoints = state.gpxGuidePoints,
                             navRoutePoints = state.activeNavRoute?.polyline.orEmpty(),
+                            navAltRoutePolylines = state.navAltRoutePolylines,
+                            navBoundsNonce = state.navBoundsNonce,
                             navDestPoint = state.activeNavRoute?.let { it.destLat to it.destLng }
                                 ?: state.pendingLongPressTarget,
+                            isEditingTrack = state.isEditingTrack,
+                            editAddedVertices = state.editAddedWaypoints,
+                            isReplayingRide = state.isReplayingRide,
+                            replayPosition = state.replayFrame?.point,
+                            replayFollowCamera = state.replayFollowCamera,
+                            onReplayUserPan = { viewModel.toggleReplayFollowCamera(false) },
                             enable3dBuildings = state.profile.enable3dBuildings,
                             is3dTiltActive = state.is3dTiltActive,
                             showTrafficLayer = state.profile.showTrafficLayer,
@@ -358,6 +376,7 @@ class MainActivity : ComponentActivity() {
                             riderMarkerStyle = state.riderMarkerStyle,
                             customMarkerPath = state.profile.customMarkerPath,
                             customMarkerNonce = state.customMarkerNonce,
+                            onMapTap = viewModel::onMapTap,
                             onMapLongClick = viewModel::onMapLongClick,
                             onTiltChangedFromMap = viewModel::onTiltChangedFromMap,
                             onTrafficLevelChanged = viewModel::onYandexTrafficLevelChanged,
@@ -381,8 +400,21 @@ class MainActivity : ComponentActivity() {
                             heatmapTracks = state.heatmapTracks,
                             gpxGuidePoints = state.gpxGuidePoints,
                             navRoutePoints = state.activeNavRoute?.polyline.orEmpty(),
+                            navAltRoutePolylines = state.navAltRoutePolylines,
+                            navBoundsNonce = state.navBoundsNonce,
                             navDestPoint = state.activeNavRoute?.let { it.destLat to it.destLng }
                                 ?: state.pendingLongPressTarget,
+                            isEditingTrack = state.isEditingTrack,
+                            editVertices = remember(state.editTrackDraftPoints) {
+                                state.editTrackDraftPoints.map { it.latitude to it.longitude }
+                            },
+                            editAddedVertices = state.editAddedWaypoints,
+                            isReplayingRide = state.isReplayingRide,
+                            replayPosition = state.replayFrame?.point,
+                            replaySpeedKmh = state.replayFrame?.point?.smoothedSpeedKmh ?: 0f,
+                            replayAccelMs2 = state.replayFrame?.accelMs2 ?: 0f,
+                            replayFollowCamera = state.replayFollowCamera,
+                            onReplayUserPan = { viewModel.toggleReplayFollowCamera(false) },
                             musicPins = state.inspectedMusicPins,
                             inspectedFocusPoint = state.inspectedFocusPoint,
                             focusCameraNonce = state.focusCameraNonce,
@@ -397,6 +429,7 @@ class MainActivity : ComponentActivity() {
                             currentSpeedKmh = state.telemetry.currentSpeedKmh,
                             currentAccelMs2 = state.telemetry.currentAccelMs2,
                             enableMotionEffects = state.profile.enableMotionEffects,
+                            onMapTap = viewModel::onMapTap,
                             onMapLongClick = viewModel::onMapLongClick,
                             onTiltChangedFromMap = viewModel::onTiltChangedFromMap,
                             recenterNonce = state.recenterNonce,
@@ -416,6 +449,18 @@ class MainActivity : ComponentActivity() {
                             onSnapToGps = viewModel::recenterCamera,
                             onCancel = viewModel::cancelPrivacyZonePicker,
                             onSave = viewModel::savePickedPrivacyZone
+                        )
+                    } else if (state.isEditingTrack) {
+                        TrackEditorOverlay(
+                            toolMode = state.editToolMode,
+                            totalPointsCount = state.editTrackDraftPoints.size,
+                            addedWaypointsCount = state.editAddedWaypoints.size,
+                            undoStackSize = state.editUndoStackSize,
+                            onSelectTool = viewModel::setTrackEditTool,
+                            onAddAtCenter = viewModel::addWaypointAtMapCenter,
+                            onUndo = viewModel::undoTrackEdit,
+                            onCancel = viewModel::cancelTrackEditing,
+                            onSave = viewModel::saveTrackEdits
                         )
                     } else {
                         MapHudOverlay(
@@ -441,6 +486,10 @@ class MainActivity : ComponentActivity() {
                             isInspectingRide = inspected != null,
                             activeNavRoute = state.activeNavRoute,
                             activeNavStepIndex = state.activeNavStepIndex,
+                            navRouteOptions = state.navRouteOptions,
+                            selectedNavRouteIndex = state.selectedNavRouteIndex,
+                            isSelectingNavRoute = state.isSelectingNavRoute,
+                            recentSearchDestinations = state.recentSearchDestinations,
                             isRouteSearchOpen = state.isRouteSearchOpen,
                             routeSearchQuery = state.routeSearchQuery,
                             routeSearchResults = state.routeSearchResults,
@@ -462,10 +511,13 @@ class MainActivity : ComponentActivity() {
                             onOpenNavigator = { viewModel.setRouteSearchOpen(true) },
                             onCloseNavigator = { viewModel.setRouteSearchOpen(false) },
                             onRouteSearchQueryChange = viewModel::updateRouteSearchQuery,
-                            onSearchPlaces = viewModel::searchPlaces,
+                            onSearchPlaces = { viewModel.searchPlaces(silentIfEmpty = false) },
                             onSelectSearchResult = { res ->
-                                viewModel.buildRouteTo(res.lat, res.lng, res.displayName)
+                                viewModel.buildRouteTo(res.lat, res.lng, res.displayName, res.subtitle)
                             },
+                            onSelectNavRouteOption = viewModel::selectNavRouteOption,
+                            onConfirmSelectedNavRoute = viewModel::confirmSelectedNavRoute,
+                            onOpenNavRouteSelector = viewModel::openNavRouteSelector,
                             onClearActiveRoute = viewModel::clearActiveRoute,
                             onOpenWeatherDetail = { viewModel.setWeatherDetailOpen(true) },
                             onOpenYearWrapped = { viewModel.setYearWrappedOpen(true) },
@@ -531,7 +583,20 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
 
-                            if (inspected != null) {
+                            if (inspected != null && state.isReplayingRide) {
+                                RideReplayBar(
+                                    frame = state.replayFrame,
+                                    isPlaying = state.isReplayPlaying,
+                                    speedMultiplier = state.replaySpeedMultiplier,
+                                    followCamera = state.replayFollowCamera,
+                                    onPlayPause = viewModel::toggleReplayPlayPause,
+                                    onRestart = viewModel::restartRideReplay,
+                                    onSeek = viewModel::seekRideReplay,
+                                    onSelectSpeed = viewModel::setReplaySpeed,
+                                    onToggleFollowCamera = { viewModel.toggleReplayFollowCamera(!state.replayFollowCamera) },
+                                    onClose = viewModel::closeRideReplay
+                                )
+                            } else if (inspected != null) {
                                 Box(modifier = Modifier.heightIn(max = 460.dp)) {
                                     RideDetailSheet(
                                         ride = inspected,
@@ -551,6 +616,9 @@ class MainActivity : ComponentActivity() {
                                         onFocusTrackPlay = viewModel::focusTrackPlayOnMap,
                                         onUpdateRideMeta = viewModel::updateInspectedRideMeta,
                                         onSharePngCard = viewModel::shareInspectedPngCard,
+                                        onStartReplay = viewModel::openRideReplay,
+                                        onStartTrackEdit = viewModel::startTrackEditing,
+                                        onOpenExpandedCharts = viewModel::openExpandedCharts,
                                         onClose = viewModel::exitRideInspection,
                                         onExportGpx = viewModel::exportInspectedGpx,
                                         onExportGeoJson = viewModel::exportInspectedGeoJson,
@@ -730,6 +798,17 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         }
+                    }
+
+                    if (state.isExpandedChartsOpen && state.inspectedRide != null) {
+                        ExpandedChartsOverlay(
+                            ride = state.inspectedRide!!,
+                            points = state.inspectedDisplayPoints,
+                            scrubFraction = state.inspectedScrubFraction,
+                            initialTab = state.expandedChartsInitialTab,
+                            onScrubFractionChange = viewModel::onScrubFractionChange,
+                            onDismiss = viewModel::closeExpandedCharts
+                        )
                     }
 
                     if (state.isYearWrappedOpen) {

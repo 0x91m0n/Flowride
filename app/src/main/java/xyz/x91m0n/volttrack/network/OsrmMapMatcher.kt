@@ -96,45 +96,97 @@ object OsrmMapMatcher {
 
             val matchEndpoints = listOf(
                 "OSM Bike" to "https://routing.openstreetmap.de/routed-bike/match/v1/driving",
+                "OSM Foot" to "https://routing.openstreetmap.de/routed-foot/match/v1/driving",
                 "OSRM Cycling" to "https://router.project-osrm.org/match/v1/cycling"
             )
 
             val errors = mutableListOf<String>()
+            val chunks = chunkPoints(cleaned, maxChunkSize = 40, overlap = 3)
+            val allMatchedCoords = mutableListOf<Pair<Double, Double>>()
+            val matchedProviders = linkedSetOf<String>()
+            var matchedChunkCount = 0
+            var rawFallbackChunkCount = 0
+            var abortOffline = false
 
-            for ((provider, baseUrl) in matchEndpoints) {
-                val res = tryMatchEndpoint(baseUrl, cleaned)
-                if (res.isSuccess) {
-                    val coords = res.getOrThrow()
-                    if (coords.size >= 2) {
-                        val projected = reprojectTelemetry(coords, rawPoints)
-                        return@withContext RoadMatchResult.Success(projected, provider)
+            for (chunk in chunks) {
+                if (chunk.size < 2) continue
+                var chunkCoords: List<Pair<Double, Double>>? = null
+                var chunkErrors = 0
+                var chunkDnsErrors = 0
+
+                for ((provider, baseUrl) in matchEndpoints) {
+                    val res = tryMatchChunk(baseUrl, chunk)
+                    if (res.isSuccess) {
+                        val candidate = res.getOrThrow()
+                        if (isMatchedChunkSane(chunk, candidate)) {
+                            chunkCoords = candidate
+                            matchedProviders.add(provider)
+                            matchedChunkCount++
+                            break
+                        } else {
+                            Log.w(TAG, "$provider rejected by sanity guard (possible bridge detour)")
+                            errors.add("$provider: отклонена петля/объезд")
+                        }
+                    } else {
+                        chunkErrors++
+                        val msg = res.exceptionOrNull()?.message ?: "unknown"
+                        if (msg.contains("Нет DNS")) chunkDnsErrors++
+                        Log.w(TAG, "$provider chunk match failed: $msg")
+                        errors.add("$provider: $msg")
                     }
+                }
+
+                if (chunkCoords == null) {
+                    if (matchedChunkCount == 0 && chunkErrors == matchEndpoints.size && chunkDnsErrors == matchEndpoints.size) {
+                        abortOffline = true
+                        break
+                    }
+                    // Keep raw GPS for this problematic chunk (e.g. under overpass / park path)
+                    chunkCoords = chunk.map { it.latitude to it.longitude }
+                    rawFallbackChunkCount++
+                }
+
+                if (allMatchedCoords.isEmpty()) {
+                    allMatchedCoords.addAll(chunkCoords)
                 } else {
-                    val msg = res.exceptionOrNull()?.message ?: "unknown"
-                    Log.w(TAG, "$provider match failed: $msg")
-                    errors.add("$provider: $msg")
+                    val last = allMatchedCoords.last()
+                    val filtered = chunkCoords.dropWhile { (lat, lng) ->
+                        SpeedGradientBuilder.haversineMeters(last.first, last.second, lat, lng) < 3.0
+                    }
+                    allMatchedCoords.addAll(filtered)
                 }
             }
 
-            // Fallback: route snapping through up to 24 evenly distributed waypoints
-            val routeWaypoints = subsamplePoints(cleaned, maxCount = 24)
-            val routeEndpoints = listOf(
-                "OSM Bike Route" to "https://routing.openstreetmap.de/routed-bike/route/v1/driving",
-                "OSRM Route" to "https://router.project-osrm.org/route/v1/cycling"
-            )
+            if (matchedChunkCount > 0 && allMatchedCoords.size >= 2) {
+                val label = buildString {
+                    append(matchedProviders.joinToString(" + "))
+                    if (rawFallbackChunkCount > 0) append(" + GPS")
+                }
+                val projected = reprojectTelemetry(allMatchedCoords, rawPoints)
+                return@withContext RoadMatchResult.Success(projected, label)
+            }
 
-            for ((provider, baseUrl) in routeEndpoints) {
-                val res = tryRouteEndpoint(baseUrl, routeWaypoints)
-                if (res.isSuccess) {
-                    val coords = res.getOrThrow()
-                    if (coords.size >= 2) {
-                        val projected = reprojectTelemetry(coords, rawPoints)
-                        return@withContext RoadMatchResult.Success(projected, provider)
+            if (!abortOffline) {
+                // Fallback: route snapping through up to 24 evenly distributed waypoints
+                val routeWaypoints = subsamplePoints(cleaned, maxCount = 24)
+                val routeEndpoints = listOf(
+                    "OSM Bike Route" to "https://routing.openstreetmap.de/routed-bike/route/v1/driving",
+                    "OSRM Route" to "https://router.project-osrm.org/route/v1/cycling"
+                )
+
+                for ((provider, baseUrl) in routeEndpoints) {
+                    val res = tryRouteEndpoint(baseUrl, routeWaypoints)
+                    if (res.isSuccess) {
+                        val coords = res.getOrThrow()
+                        if (coords.size >= 2) {
+                            val projected = reprojectTelemetry(coords, rawPoints)
+                            return@withContext RoadMatchResult.Success(projected, provider)
+                        }
+                    } else {
+                        val msg = res.exceptionOrNull()?.message ?: "unknown"
+                        Log.w(TAG, "$provider route fallback failed: $msg")
+                        errors.add("$provider: $msg")
                     }
-                } else {
-                    val msg = res.exceptionOrNull()?.message ?: "unknown"
-                    Log.w(TAG, "$provider route fallback failed: $msg")
-                    errors.add("$provider: $msg")
                 }
             }
 
@@ -142,56 +194,86 @@ object OsrmMapMatcher {
             RoadMatchResult.Failure(summary)
         }
 
-    private fun tryMatchEndpoint(
-        baseUrl: String,
-        cleanedPoints: List<LiveTrackPoint>
-    ): Result<List<Pair<Double, Double>>> {
-        val chunks = chunkPoints(cleanedPoints, maxChunkSize = 55, overlap = 3)
-        val allMatchedCoords = mutableListOf<Pair<Double, Double>>()
+    internal fun buildStrictlyIncreasingTimestamps(chunk: List<LiveTrackPoint>): List<Long> {
+        var lastTs = -1L
+        return chunk.map { pt ->
+            val rawSec = (pt.timestampMs / 1000L).coerceAtLeast(0L)
+            val ts = if (lastTs < 0L) rawSec else maxOf(lastTs + 1L, rawSec)
+            lastTs = ts
+            ts
+        }
+    }
 
-        for (chunk in chunks) {
-            if (chunk.size < 2) continue
-            val coordsParam = chunk.joinToString(";") { pt ->
-                String.format(Locale.US, "%.6f,%.6f", pt.longitude, pt.latitude)
-            }
-            val radiuses = chunk.joinToString(";") { pt ->
-                pt.accuracyMeters.coerceIn(25f, 50f).toInt().toString()
-            }
-            val url = "$baseUrl/$coordsParam?geometries=geojson&overview=full&tidy=true&gaps=ignore&radiuses=$radiuses"
+    internal fun isMatchedChunkSane(
+        rawChunk: List<LiveTrackPoint>,
+        matchedCoords: List<Pair<Double, Double>>
+    ): Boolean {
+        if (rawChunk.size < 2 || matchedCoords.size < 2) return false
 
-            val bodyResult = executeGet(url)
-            if (bodyResult.isFailure) return Result.failure(bodyResult.exceptionOrNull()!!)
-
-            val body = bodyResult.getOrThrow()
-            val parsedResp = runCatching {
-                json.decodeFromString(OsrmMatchResponse.serializer(), body)
-            }.getOrElse { return Result.failure(IOException("Некорректный ответ сервера")) }
-
-            if (parsedResp.code != "Ok") {
-                return Result.failure(IOException(parsedResp.message ?: parsedResp.code))
-            }
-
-            val coords = parsedResp.matchings.flatMap { matching ->
-                matching.geometry?.coordinates.orEmpty().mapNotNull { pair ->
-                    if (pair.size >= 2) pair[1] to pair[0] else null
-                }
-            }
-            if (coords.isEmpty()) {
-                return Result.failure(IOException("NoMatch"))
-            }
-
-            if (allMatchedCoords.isEmpty()) {
-                allMatchedCoords.addAll(coords)
-            } else {
-                val last = allMatchedCoords.last()
-                val filtered = coords.dropWhile { (lat, lng) ->
-                    SpeedGradientBuilder.haversineMeters(last.first, last.second, lat, lng) < 3.0
-                }
-                allMatchedCoords.addAll(filtered)
-            }
+        var rawLen = 0.0
+        for (i in 1 until rawChunk.size) {
+            val a = rawChunk[i - 1]
+            val b = rawChunk[i]
+            rawLen += SpeedGradientBuilder.haversineMeters(a.latitude, a.longitude, b.latitude, b.longitude)
         }
 
-        return Result.success(allMatchedCoords)
+        var matchedLen = 0.0
+        for (i in 1 until matchedCoords.size) {
+            val a = matchedCoords[i - 1]
+            val b = matchedCoords[i]
+            matchedLen += SpeedGradientBuilder.haversineMeters(a.first, a.second, b.first, b.second)
+        }
+
+        if (matchedLen > rawLen * 1.40 + 55.0) return false
+
+        for ((mLat, mLng) in matchedCoords) {
+            var minDist = Double.MAX_VALUE
+            for (raw in rawChunk) {
+                val d = SpeedGradientBuilder.haversineMeters(mLat, mLng, raw.latitude, raw.longitude)
+                if (d < minDist) minDist = d
+            }
+            if (minDist > 65.0) return false
+        }
+
+        return true
+    }
+
+    private fun tryMatchChunk(
+        baseUrl: String,
+        chunk: List<LiveTrackPoint>
+    ): Result<List<Pair<Double, Double>>> {
+        if (chunk.size < 2) return Result.failure(IOException("TooFewPoints"))
+        val coordsParam = chunk.joinToString(";") { pt ->
+            String.format(Locale.US, "%.6f,%.6f", pt.longitude, pt.latitude)
+        }
+        val radiuses = chunk.joinToString(";") { pt ->
+            pt.accuracyMeters.coerceIn(12f, 28f).toInt().toString()
+        }
+        val timestamps = buildStrictlyIncreasingTimestamps(chunk).joinToString(";")
+        val url = "$baseUrl/$coordsParam?geometries=geojson&overview=full&tidy=true&gaps=ignore&radiuses=$radiuses&timestamps=$timestamps"
+
+        val bodyResult = executeGet(url)
+        if (bodyResult.isFailure) return Result.failure(bodyResult.exceptionOrNull()!!)
+
+        val body = bodyResult.getOrThrow()
+        val parsedResp = runCatching {
+            json.decodeFromString(OsrmMatchResponse.serializer(), body)
+        }.getOrElse { return Result.failure(IOException("Некорректный ответ сервера")) }
+
+        if (parsedResp.code != "Ok") {
+            return Result.failure(IOException(parsedResp.message ?: parsedResp.code))
+        }
+
+        val coords = parsedResp.matchings.flatMap { matching ->
+            matching.geometry?.coordinates.orEmpty().mapNotNull { pair ->
+                if (pair.size >= 2) pair[1] to pair[0] else null
+            }
+        }
+        return if (coords.size >= 2) {
+            Result.success(coords)
+        } else {
+            Result.failure(IOException("NoMatch"))
+        }
     }
 
     private fun tryRouteEndpoint(

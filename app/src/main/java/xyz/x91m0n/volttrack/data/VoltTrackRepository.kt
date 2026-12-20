@@ -173,6 +173,34 @@ class VoltTrackRepository(private val db: VoltTrackDatabase) {
     suspend fun saveMatchedTrackJson(rideId: Long, json: String?) =
         rideDao.updateMatchedTrackJson(rideId, json)
 
+    suspend fun replaceRideTrackPoints(
+        updatedRide: RideEntity,
+        points: List<LiveTrackPoint>
+    ) {
+        db.withTransaction {
+            rideDao.updateRide(updatedRide)
+            rideDao.deleteTrackPointsForRide(updatedRide.id)
+            if (points.isNotEmpty()) {
+                points.map {
+                    TrackPointEntity(
+                        rideId = updatedRide.id,
+                        timestampMs = it.timestampMs,
+                        latitude = it.latitude,
+                        longitude = it.longitude,
+                        altitudeMeters = it.altitudeMeters,
+                        speedKmh = it.speedKmh,
+                        smoothedSpeedKmh = it.smoothedSpeedKmh,
+                        bearingDeg = it.bearingDeg,
+                        accuracyMeters = it.accuracyMeters,
+                        heartRateBpm = it.heartRateBpm
+                    )
+                }.chunked(500).forEach { chunk ->
+                    rideDao.insertTrackPoints(chunk)
+                }
+            }
+        }
+    }
+
     suspend fun saveSyncedHeartRate(
         rideId: Long,
         updatedPoints: List<LiveTrackPoint>,
