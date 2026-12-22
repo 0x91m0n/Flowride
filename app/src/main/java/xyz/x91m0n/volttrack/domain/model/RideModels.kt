@@ -25,7 +25,10 @@ data class LiveTrackPoint(
     val smoothedSpeedKmh: Float = 0f,
     val bearingDeg: Float = 0f,
     val accuracyMeters: Float = 5f,
-    val heartRateBpm: Int? = null
+    val heartRateBpm: Int? = null,
+    val roughnessRms: Float? = null,
+    val leanAngleDeg: Float? = null,
+    val peakShockG: Float? = null
 )
 
 data class LiveTelemetryState(
@@ -58,7 +61,23 @@ data class LiveTelemetryState(
     val weatherWindDirDeg: Double? = null,
     val weatherCode: Int? = null,
     val weatherLabel: String? = null,
-    val weatherSnapshot: WeatherSnapshot? = null
+    val weatherSnapshot: WeatherSnapshot? = null,
+    val forwardG: Float = 0f,
+    val lateralG: Float = 0f,
+    val leanAngleDeg: Float = 0f,
+    val roadRoughnessRms: Float = 0f,
+    val roadQualityLabel: String = "—",
+    val peakShockG: Float = 0f,
+    val impactCount: Int = 0,
+    val hasBarometer: Boolean = false,
+    val baroPressureHpa: Float? = null,
+    val phoneMountMode: String = "pocket",
+    val isMountCalibrated: Boolean = false,
+    val isInFreezeZone: Boolean = false,
+    val activeFreezeZoneName: String? = null,
+    val gpsSpoofSuspected: Boolean = false,
+    val gpsSpoofJumpKm: Double? = null,
+    val gnssSatellitesUsed: Int? = null
 )
 
 data class HourlyWeatherPoint(

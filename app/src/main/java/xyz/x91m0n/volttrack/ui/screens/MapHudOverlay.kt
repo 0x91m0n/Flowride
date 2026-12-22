@@ -168,6 +168,7 @@ fun MapHudOverlay(
     onOpenNavRouteSelector: () -> Unit = {},
     onClearActiveRoute: () -> Unit,
     onOpenWeatherDetail: () -> Unit,
+    onResetGpsAntiSpoof: () -> Unit = {},
     onOpenYearWrapped: () -> Unit,
     onClearGpxGuide: () -> Unit,
     onOpenDashMode: () -> Unit,
@@ -311,6 +312,48 @@ fun MapHudOverlay(
                 },
                 size = 38.dp
             )
+        }
+
+        // Status alert pills: Freeze Zone or indoor GPS spoof guard
+        if ((telemetry.isInFreezeZone || telemetry.gpsSpoofSuspected) && !isInspectingRide && !isRouteSearchOpen) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 50.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (telemetry.isInFreezeZone) {
+                    OledCapsule(
+                        containerColor = Color(0xFF0C2332).copy(alpha = 0.94f),
+                        borderColor = Color(0xFF38BDF8).copy(alpha = 0.85f)
+                    ) {
+                        Icon(Icons.Rounded.AcUnit, "Заморозка", tint = Color(0xFF38BDF8), modifier = Modifier.size(15.dp))
+                        Text(
+                            text = "Заморозка: ${telemetry.activeFreezeZoneName ?: "зона"}",
+                            style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold),
+                            color = Color(0xFF7DD3FC)
+                        )
+                    }
+                }
+                if (telemetry.gpsSpoofSuspected) {
+                    OledCapsule(
+                        onClick = onResetGpsAntiSpoof,
+                        containerColor = Color(0xFF2B1308).copy(alpha = 0.94f),
+                        borderColor = palette.warning.copy(alpha = 0.9f)
+                    ) {
+                        Icon(Icons.Rounded.GpsNotFixed, "GPS сбой", tint = palette.warning, modifier = Modifier.size(15.dp))
+                        Text(
+                            text = buildString {
+                                append("GPS сбой")
+                                telemetry.gpsSpoofJumpKm?.let { append(String.format(Locale.US, " (%.0f км)", it)) }
+                                append(" · сброс")
+                            },
+                            style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold),
+                            color = palette.warning
+                        )
+                    }
+                }
+            }
         }
 
         // Active Navigator turn-by-turn compact banner

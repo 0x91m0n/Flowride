@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import xyz.x91m0n.volttrack.data.db.FreezeZoneEntity
 import xyz.x91m0n.volttrack.data.db.MaintenanceItemEntity
 import xyz.x91m0n.volttrack.data.db.PrivacyZoneEntity
 import xyz.x91m0n.volttrack.data.db.RideEntity
@@ -19,6 +20,7 @@ class VoltTrackRepository(private val db: VoltTrackDatabase) {
     private val maintenanceDao = db.maintenanceDao()
     private val profileDao = db.scooterProfileDao()
     private val privacyZoneDao = db.privacyZoneDao()
+    private val freezeZoneDao = db.freezeZoneDao()
 
     val profileFlow: Flow<ScooterProfileEntity> = profileDao.observeProfile()
         .map { it ?: ScooterProfileEntity() }
@@ -28,6 +30,7 @@ class VoltTrackRepository(private val db: VoltTrackDatabase) {
     val allTrackPlaysFlow: Flow<List<RideTrackPlayEntity>> = rideDao.observeAllTrackPlays()
     val maintenanceItemsFlow: Flow<List<MaintenanceItemEntity>> = maintenanceDao.observeAll()
     val privacyZonesFlow: Flow<List<PrivacyZoneEntity>> = privacyZoneDao.observeAll()
+    val freezeZonesFlow: Flow<List<FreezeZoneEntity>> = freezeZoneDao.observeAll()
 
     val totalOdometerKmFlow: Flow<Double> = combine(
         profileFlow,
@@ -192,7 +195,10 @@ class VoltTrackRepository(private val db: VoltTrackDatabase) {
                         smoothedSpeedKmh = it.smoothedSpeedKmh,
                         bearingDeg = it.bearingDeg,
                         accuracyMeters = it.accuracyMeters,
-                        heartRateBpm = it.heartRateBpm
+                        heartRateBpm = it.heartRateBpm,
+                        roughnessRms = it.roughnessRms,
+                        leanAngleDeg = it.leanAngleDeg,
+                        peakShockG = it.peakShockG
                     )
                 }.chunked(500).forEach { chunk ->
                     rideDao.insertTrackPoints(chunk)
@@ -223,7 +229,10 @@ class VoltTrackRepository(private val db: VoltTrackDatabase) {
                             smoothedSpeedKmh = it.smoothedSpeedKmh,
                             bearingDeg = it.bearingDeg,
                             accuracyMeters = it.accuracyMeters,
-                            heartRateBpm = it.heartRateBpm
+                            heartRateBpm = it.heartRateBpm,
+                            roughnessRms = it.roughnessRms,
+                            leanAngleDeg = it.leanAngleDeg,
+                            peakShockG = it.peakShockG
                         )
                     }
                 )
@@ -278,7 +287,10 @@ class VoltTrackRepository(private val db: VoltTrackDatabase) {
                     smoothedSpeedKmh = it.smoothedSpeedKmh,
                     bearingDeg = it.bearingDeg,
                     accuracyMeters = it.accuracyMeters,
-                    heartRateBpm = it.heartRateBpm
+                    heartRateBpm = it.heartRateBpm,
+                    roughnessRms = it.roughnessRms,
+                    leanAngleDeg = it.leanAngleDeg,
+                    peakShockG = it.peakShockG
                 )
             }
         )
@@ -295,7 +307,10 @@ class VoltTrackRepository(private val db: VoltTrackDatabase) {
                 smoothedSpeedKmh = it.smoothedSpeedKmh,
                 bearingDeg = it.bearingDeg,
                 accuracyMeters = it.accuracyMeters,
-                heartRateBpm = it.heartRateBpm
+                heartRateBpm = it.heartRateBpm,
+                roughnessRms = it.roughnessRms,
+                leanAngleDeg = it.leanAngleDeg,
+                peakShockG = it.peakShockG
             )
         }
     }
@@ -352,5 +367,32 @@ class VoltTrackRepository(private val db: VoltTrackDatabase) {
 
     suspend fun deletePrivacyZone(zone: PrivacyZoneEntity) {
         privacyZoneDao.delete(zone)
+    }
+
+    suspend fun getEnabledFreezeZones(): List<FreezeZoneEntity> = freezeZoneDao.getEnabledZones()
+
+    suspend fun addFreezeZone(
+        name: String,
+        lat: Double,
+        lng: Double,
+        radiusMeters: Double
+    ) {
+        freezeZoneDao.insert(
+            FreezeZoneEntity(
+                name = name.trim().ifEmpty { "Лифт / Мост" },
+                latitude = lat,
+                longitude = lng,
+                radiusMeters = radiusMeters.coerceIn(20.0, 150.0),
+                enabled = true
+            )
+        )
+    }
+
+    suspend fun toggleFreezeZone(zone: FreezeZoneEntity) {
+        freezeZoneDao.update(zone.copy(enabled = !zone.enabled))
+    }
+
+    suspend fun deleteFreezeZone(zone: FreezeZoneEntity) {
+        freezeZoneDao.delete(zone)
     }
 }

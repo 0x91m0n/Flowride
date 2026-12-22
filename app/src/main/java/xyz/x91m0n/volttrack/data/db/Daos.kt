@@ -157,3 +157,30 @@ interface PrivacyZoneDao {
     @Query("DELETE FROM privacy_zones")
     suspend fun deleteAll()
 }
+
+@Dao
+interface FreezeZoneDao {
+    @Query("SELECT * FROM freeze_zones ORDER BY id ASC")
+    fun observeAll(): Flow<List<FreezeZoneEntity>>
+
+    @Query("SELECT * FROM freeze_zones ORDER BY id ASC")
+    suspend fun getAllOnce(): List<FreezeZoneEntity>
+
+    @Query("SELECT * FROM freeze_zones WHERE enabled = 1")
+    suspend fun getEnabledZones(): List<FreezeZoneEntity>
+
+    @Insert
+    suspend fun insert(zone: FreezeZoneEntity): Long
+
+    @Insert
+    suspend fun insertAll(zones: List<FreezeZoneEntity>)
+
+    @Update
+    suspend fun update(zone: FreezeZoneEntity)
+
+    @Delete
+    suspend fun delete(zone: FreezeZoneEntity)
+
+    @Query("DELETE FROM freeze_zones")
+    suspend fun deleteAll()
+}

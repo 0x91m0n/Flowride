@@ -22,6 +22,7 @@ import xyz.x91m0n.volttrack.ble.HealthConnectHrSync
 import xyz.x91m0n.volttrack.ble.HeartRateBleState
 import xyz.x91m0n.volttrack.ble.HeartRateTrackMerger
 import xyz.x91m0n.volttrack.ble.MiFitnessCompanion
+import xyz.x91m0n.volttrack.data.db.FreezeZoneEntity
 import xyz.x91m0n.volttrack.data.db.MaintenanceItemEntity
 import xyz.x91m0n.volttrack.data.db.PrivacyZoneEntity
 import xyz.x91m0n.volttrack.data.db.RideEntity
@@ -69,6 +70,7 @@ import xyz.x91m0n.volttrack.network.WebhookWorker
 import xyz.x91m0n.volttrack.tracking.SessionEvent
 import xyz.x91m0n.volttrack.ui.components.DashStyle
 import xyz.x91m0n.volttrack.ui.screens.ExpandedChartTab
+import xyz.x91m0n.volttrack.ui.screens.FreezeZoneDraft
 import xyz.x91m0n.volttrack.ui.screens.HudAction
 import xyz.x91m0n.volttrack.ui.screens.PrivacyZoneDraft
 import xyz.x91m0n.volttrack.ui.screens.SheetDetent
@@ -99,8 +101,13 @@ data class VoltTrackUiState(
     val maintenanceItems: List<MaintenanceItemEntity> = emptyList(),
     val privacyZones: List<PrivacyZoneEntity> = emptyList(),
     val mapPrivacyZones: List<MapPrivacyZoneCircle> = emptyList(),
+    val freezeZones: List<FreezeZoneEntity> = emptyList(),
+    val mapFreezeZones: List<MapPrivacyZoneCircle> = emptyList(),
     val isPickingPrivacyZone: Boolean = false,
     val privacyZoneDraft: PrivacyZoneDraft = PrivacyZoneDraft(),
+    val isPickingFreezeZone: Boolean = false,
+    val freezeZoneDraft: FreezeZoneDraft = FreezeZoneDraft(),
+    val isRefreshingWeather: Boolean = false,
     val showHeatmap: Boolean = false,
     val heatmapTracks: List<List<LiveTrackPoint>> = emptyList(),
     val pinnedHudActions: Set<HudAction> = emptySet(),
@@ -142,7 +149,7 @@ data class VoltTrackUiState(
     val inspectedRide: RideEntity? = null,
     val inspectedRawPoints: List<LiveTrackPoint> = emptyList(),
     val inspectedMatchedPoints: List<LiveTrackPoint> = emptyList(),
-    val useMatchedTrackForInspection: Boolean = true,
+    val useMatchedTrackForInspection: Boolean = false,
     val isSnappingToRoads: Boolean = false,
     val inspectedTrackPlays: List<RideTrackPlayEntity> = emptyList(),
     val inspectedScrubFraction: Float? = null,
@@ -200,6 +207,23 @@ data class VoltTrackUiState(
                 radiusMeters = privacyZoneDraft.radiusMeters
             )
         } else null
+
+    val draftFreezeCircle: MapPrivacyZoneCircle?
+        get() = if (isPickingFreezeZone) {
+            MapPrivacyZoneCircle(
+                id = -2L,
+                name = freezeZoneDraft.name,
+                latitude = mapCenterLat,
+                longitude = mapCenterLng,
+                radiusMeters = freezeZoneDraft.radiusMeters
+            )
+        } else null
+
+    val inspectedImpactPins: List<Pair<Double, Double>>
+        get() = inspectedRawPoints.mapNotNull { pt ->
+            val g = pt.peakShockG
+            if (g != null && g >= 3.0f) pt.latitude to pt.longitude else null
+        }
 }
 
 sealed interface UiCommand {
@@ -263,6 +287,19 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             repo.allTrackPlaysFlow.collect { plays ->
                 _uiState.update { it.copy(allTrackPlays = plays) }
+            }
+        }
+
+        viewModelScope.launch {
+            repo.freezeZonesFlow.collect { zones ->
+                _uiState.update {
+                    it.copy(
+                        freezeZones = zones,
+                        mapFreezeZones = zones.filter { z -> z.enabled }.map { z ->
+                            MapPrivacyZoneCircle(z.id, z.name, z.latitude, z.longitude, z.radiusMeters)
+                        }
+                    )
+                }
             }
         }
 
@@ -392,6 +429,9 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         mediaMonitor.refreshPermissionState()
         coordinator.startForegroundLocationPreview()
         refreshWatchIntegrations()
+        val st = _uiState.value
+        val pos = st.telemetry.currentPosition
+        coordinator.refreshWeatherIfStale(pos?.latitude ?: st.mapCenterLat, pos?.longitude ?: st.mapCenterLng)
     }
 
     fun refreshWatchIntegrations() {
@@ -842,7 +882,7 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onMapLongClick(lat: Double, lng: Double) {
-        if (_uiState.value.isPickingPrivacyZone || _uiState.value.isEditingTrack || _uiState.value.isReplayingRide) return
+        if (_uiState.value.isPickingPrivacyZone || _uiState.value.isPickingFreezeZone || _uiState.value.isEditingTrack || _uiState.value.isReplayingRide) return
         _uiState.update { it.copy(pendingLongPressTarget = lat to lng) }
     }
 
@@ -1279,7 +1319,82 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         val pos = st.telemetry.currentPosition
         val lat = pos?.latitude ?: st.mapCenterLat
         val lng = pos?.longitude ?: st.mapCenterLng
-        coordinator.refreshPreviewWeather(lat, lng)
+        _uiState.update { it.copy(isRefreshingWeather = true) }
+        coordinator.refreshPreviewWeather(lat, lng, manual = true) {
+            _uiState.update { it.copy(isRefreshingWeather = false) }
+        }
+    }
+
+    fun resetGpsAntiSpoof() {
+        coordinator.resetGpsAntiSpoofAnchor()
+    }
+
+    fun setPhoneMountMode(mode: String) {
+        val clean = if (mode == "mount") "mount" else "pocket"
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(phoneMountMode = clean) }
+        }
+        coordinator.sensorManager.setMountMode(clean)
+    }
+
+    fun calibratePhoneMount() {
+        val ok = coordinator.sensorManager.calibrateMountNow()
+        if (ok) {
+            viewModelScope.launch {
+                repo.updateProfile { it.copy(phoneMountMode = "mount") }
+            }
+            _commands.tryEmit(UiCommand.ShowMessage("0° откалиброван для крепления на руле"))
+        } else {
+            _commands.tryEmit(UiCommand.ShowMessage("Датчик ориентации ещё не готов — подождите пару секунд"))
+        }
+    }
+
+    fun openFreezeZonePicker() {
+        _uiState.update {
+            it.copy(
+                isPickingFreezeZone = true,
+                sheetDetent = SheetDetent.PEEK,
+                freezeZoneDraft = FreezeZoneDraft(),
+                cameraMode = CameraMode.FREE
+            )
+        }
+    }
+
+    fun updateFreezeZoneDraft(draft: FreezeZoneDraft) {
+        _uiState.update { it.copy(freezeZoneDraft = draft) }
+    }
+
+    fun cancelFreezeZonePicker() {
+        _uiState.update { it.copy(isPickingFreezeZone = false, selectedTab = AppTab.SETTINGS, sheetDetent = SheetDetent.FULL) }
+    }
+
+    fun savePickedFreezeZone() {
+        val st = _uiState.value
+        val draft = st.freezeZoneDraft
+        viewModelScope.launch {
+            repo.addFreezeZone(
+                name = draft.name,
+                lat = st.mapCenterLat,
+                lng = st.mapCenterLng,
+                radiusMeters = draft.radiusMeters
+            )
+            _uiState.update {
+                it.copy(
+                    isPickingFreezeZone = false,
+                    selectedTab = AppTab.SETTINGS,
+                    sheetDetent = SheetDetent.FULL
+                )
+            }
+            _commands.tryEmit(UiCommand.ShowMessage("Точка заморозки «${draft.name}» сохранена"))
+        }
+    }
+
+    fun toggleFreezeZone(zone: FreezeZoneEntity) {
+        viewModelScope.launch { repo.toggleFreezeZone(zone) }
+    }
+
+    fun deleteFreezeZone(zone: FreezeZoneEntity) {
+        viewModelScope.launch { repo.deleteFreezeZone(zone) }
     }
 
     fun setYearWrappedOpen(open: Boolean) {
@@ -1687,7 +1802,7 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
                     inspectedTrackPlays = plays,
                     inspectedScrubFraction = null,
                     inspectedFocusPoint = null,
-                    useMatchedTrackForInspection = matched.size >= 2,
+                    useMatchedTrackForInspection = false,
                     sheetDetent = SheetDetent.PEEK
                 )
             }

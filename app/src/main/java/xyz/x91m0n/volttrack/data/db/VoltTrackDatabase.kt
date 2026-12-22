@@ -17,9 +17,10 @@ import kotlinx.coroutines.launch
         MaintenanceItemEntity::class,
         ScooterProfileEntity::class,
         PrivacyZoneEntity::class,
+        FreezeZoneEntity::class,
         RideTrackPlayEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = true
 )
 abstract class VoltTrackDatabase : RoomDatabase() {
@@ -27,6 +28,7 @@ abstract class VoltTrackDatabase : RoomDatabase() {
     abstract fun maintenanceDao(): MaintenanceDao
     abstract fun scooterProfileDao(): ScooterProfileDao
     abstract fun privacyZoneDao(): PrivacyZoneDao
+    abstract fun freezeZoneDao(): FreezeZoneDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -141,6 +143,31 @@ abstract class VoltTrackDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `freeze_zones` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `latitude` REAL NOT NULL,
+                        `longitude` REAL NOT NULL,
+                        `radiusMeters` REAL NOT NULL,
+                        `enabled` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("ALTER TABLE rides ADD COLUMN avgRoughnessRms REAL")
+                db.execSQL("ALTER TABLE rides ADD COLUMN maxShockG REAL")
+                db.execSQL("ALTER TABLE rides ADD COLUMN impactCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE rides ADD COLUMN maxLeanAngleDeg REAL")
+                db.execSQL("ALTER TABLE track_points ADD COLUMN roughnessRms REAL")
+                db.execSQL("ALTER TABLE track_points ADD COLUMN leanAngleDeg REAL")
+                db.execSQL("ALTER TABLE track_points ADD COLUMN peakShockG REAL")
+                db.execSQL("ALTER TABLE scooter_profile ADD COLUMN phoneMountMode TEXT NOT NULL DEFAULT 'pocket'")
+            }
+        }
+
         @Volatile
         private var INSTANCE: VoltTrackDatabase? = null
 
@@ -151,7 +178,18 @@ abstract class VoltTrackDatabase : RoomDatabase() {
                     VoltTrackDatabase::class.java,
                     "volttrack.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                        MIGRATION_7_8,
+                        MIGRATION_8_9,
+                        MIGRATION_9_10,
+                        MIGRATION_10_11
+                    )
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)

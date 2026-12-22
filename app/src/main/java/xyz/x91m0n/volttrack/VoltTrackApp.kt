@@ -8,6 +8,7 @@ import xyz.x91m0n.volttrack.data.db.VoltTrackDatabase
 import xyz.x91m0n.volttrack.map.OfflineMapManager
 import xyz.x91m0n.volttrack.media.MediaPlaybackMonitor
 import xyz.x91m0n.volttrack.tracking.RideSessionCoordinator
+import xyz.x91m0n.volttrack.tracking.ScooterSensorManager
 
 class VoltTrackApp : Application() {
     val database: VoltTrackDatabase by lazy { VoltTrackDatabase.getInstance(this) }
@@ -15,8 +16,9 @@ class VoltTrackApp : Application() {
     val mediaMonitor: MediaPlaybackMonitor by lazy { MediaPlaybackMonitor(this) }
     val heartRateManager: HeartRateBleManager by lazy { HeartRateBleManager(this) }
     val offlineMapManager: OfflineMapManager by lazy { OfflineMapManager(this) }
+    val sensorManager: ScooterSensorManager by lazy { ScooterSensorManager(this) }
     val coordinator: RideSessionCoordinator by lazy {
-        RideSessionCoordinator(this, repository, mediaMonitor, heartRateManager)
+        RideSessionCoordinator(this, repository, mediaMonitor, heartRateManager, sensorManager)
     }
 
     override fun onCreate() {

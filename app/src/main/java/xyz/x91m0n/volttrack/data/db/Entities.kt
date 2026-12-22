@@ -33,7 +33,11 @@ data class RideEntity(
     val weatherCode: Int? = null,
     val weatherLabel: String? = null,
     val webhookSent: Boolean = false,
-    val matchedTrackJson: String? = null
+    val matchedTrackJson: String? = null,
+    val avgRoughnessRms: Float? = null,
+    val maxShockG: Float? = null,
+    val impactCount: Int = 0,
+    val maxLeanAngleDeg: Float? = null
 )
 
 @Entity(
@@ -59,7 +63,10 @@ data class TrackPointEntity(
     val smoothedSpeedKmh: Float,
     val bearingDeg: Float,
     val accuracyMeters: Float,
-    val heartRateBpm: Int? = null
+    val heartRateBpm: Int? = null,
+    val roughnessRms: Float? = null,
+    val leanAngleDeg: Float? = null,
+    val peakShockG: Float? = null
 )
 
 @Entity(tableName = "maintenance_items")
@@ -118,7 +125,8 @@ data class ScooterProfileEntity(
     val yandexWeatherApiKey: String = "",
     val enableFestiveSnow: Boolean = true,
     val webhookUrl: String = "",
-    val webhookWifiOnly: Boolean = true
+    val webhookWifiOnly: Boolean = true,
+    val phoneMountMode: String = "pocket"
 )
 
 @Entity(
@@ -155,5 +163,15 @@ data class PrivacyZoneEntity(
     val radiusMeters: Double = 300.0,
     val trimStart: Boolean = true,
     val trimEnd: Boolean = true,
+    val enabled: Boolean = true
+)
+
+@Entity(tableName = "freeze_zones")
+data class FreezeZoneEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val latitude: Double,
+    val longitude: Double,
+    val radiusMeters: Double = 45.0,
     val enabled: Boolean = true
 )

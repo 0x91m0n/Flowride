@@ -51,6 +51,9 @@ fun YandexScooterMapView(
     inspectedRideId: Long?,
     inspectedRidePoints: List<LiveTrackPoint>,
     privacyZones: List<MapPrivacyZoneCircle>,
+    freezeZones: List<MapPrivacyZoneCircle> = emptyList(),
+    draftFreezeZone: MapPrivacyZoneCircle? = null,
+    impactPins: List<Pair<Double, Double>> = emptyList(),
     recenterNonce: Int,
     onUserGestureInterruptFollow: () -> Unit,
     onMapCenterChanged: (Double, Double) -> Unit,
@@ -255,6 +258,10 @@ fun YandexScooterMapView(
         overlayCollection,
         privacyZones,
         draftPrivacyZone,
+        freezeZones,
+        draftFreezeZone,
+        impactPins,
+        inspectedRideId,
         showHeatmap,
         heatmapTracks,
         gpxGuidePoints,
@@ -272,6 +279,23 @@ fun YandexScooterMapView(
                 strokeColor = Color.argb(120, Color.red(accentColorInt), Color.green(accentColorInt), Color.blue(accentColorInt))
                 strokeWidth = 2f
                 fillColor = Color.argb(28, Color.red(accentColorInt), Color.green(accentColorInt), Color.blue(accentColorInt))
+            }
+        }
+        val allFreezeZones = if (draftFreezeZone != null) freezeZones + draftFreezeZone else freezeZones
+        allFreezeZones.forEach { fz ->
+            overlayCollection.addCircle(Circle(Point(fz.latitude, fz.longitude), fz.radiusMeters.toFloat())).apply {
+                strokeColor = Color.parseColor("#38BDF8")
+                strokeWidth = 2.5f
+                fillColor = Color.argb(38, 56, 189, 248)
+            }
+        }
+        if (inspectedRideId != null) {
+            impactPins.forEach { (lat, lng) ->
+                overlayCollection.addCircle(Circle(Point(lat, lng), 7f)).apply {
+                    fillColor = Color.parseColor("#EF4444")
+                    strokeColor = Color.WHITE
+                    strokeWidth = 2f
+                }
             }
         }
         if (showHeatmap) {

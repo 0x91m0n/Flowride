@@ -53,8 +53,12 @@ data class RideDetailedSeries(
     val accelMs2: List<Float>,
     val gpsAccuracyM: List<Float>,
     val heartRateBpm: List<Float>,
+    val roughnessRms: List<Float>,
+    val leanAngleDeg: List<Float>,
     val hasAltitude: Boolean,
     val hasHeartRate: Boolean,
+    val hasRoughness: Boolean,
+    val hasLean: Boolean,
     val cumulativeDistKm: List<Float>,
     val elapsedSec: List<Int>,
     val kmSplits: List<KmSplit>
@@ -72,8 +76,12 @@ fun buildRideDetailedSeries(
             accelMs2 = emptyList(),
             gpsAccuracyM = emptyList(),
             heartRateBpm = emptyList(),
+            roughnessRms = emptyList(),
+            leanAngleDeg = emptyList(),
             hasAltitude = false,
             hasHeartRate = false,
+            hasRoughness = false,
+            hasLean = false,
             cumulativeDistKm = emptyList(),
             elapsedSec = emptyList(),
             kmSplits = emptyList()
@@ -85,8 +93,12 @@ fun buildRideDetailedSeries(
     val alts = points.map { it.altitudeMeters.toFloat() }
     val accs = points.map { it.accuracyMeters }
     val hrs = points.mapNotNull { it.heartRateBpm?.toFloat() }
+    val roughs = points.map { it.roughnessRms ?: 0f }
+    val leans = points.map { it.leanAngleDeg ?: 0f }
     val hasAlt = points.any { it.altitudeMeters != 0.0 }
     val hasHr = hrs.size >= 2
+    val hasRough = points.count { (it.roughnessRms ?: 0f) > 0.02f } >= 2
+    val hasLeanData = points.count { it.leanAngleDeg != null && kotlin.math.abs(it.leanAngleDeg) > 0.5f } >= 2
 
     val cumDistM = DoubleArray(n)
     val elapsed = ArrayList<Int>(n)
@@ -178,8 +190,12 @@ fun buildRideDetailedSeries(
         accelMs2 = accels,
         gpsAccuracyM = accs,
         heartRateBpm = hrs,
+        roughnessRms = roughs,
+        leanAngleDeg = leans,
         hasAltitude = hasAlt,
         hasHeartRate = hasHr,
+        hasRoughness = hasRough,
+        hasLean = hasLeanData,
         cumulativeDistKm = cumDistM.map { (it / 1000.0).toFloat() },
         elapsedSec = elapsed,
         kmSplits = splits

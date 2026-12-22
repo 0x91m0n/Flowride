@@ -55,6 +55,8 @@ enum class ExpandedChartTab(val id: String, val label: String) {
     ALTITUDE("altitude", "Высота"),
     GRADE("grade", "Уклон"),
     ACCEL("accel", "Ускорение"),
+    ROUGHNESS("roughness", "Дорога"),
+    LEAN("lean", "Крен"),
     GPS_ACC("gps", "GPS ±м"),
     HEART_RATE("hr", "Пульс"),
     SPLITS("splits", "Сплиты")
@@ -75,7 +77,7 @@ fun ExpandedChartsOverlay(
     }
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
 
-    val availableTabs = remember(series.hasAltitude, series.hasHeartRate, series.kmSplits.size) {
+    val availableTabs = remember(series.hasAltitude, series.hasHeartRate, series.hasRoughness, series.hasLean, series.kmSplits.size) {
         buildList {
             add(ExpandedChartTab.OVERVIEW)
             add(ExpandedChartTab.SPEED)
@@ -84,6 +86,8 @@ fun ExpandedChartsOverlay(
                 add(ExpandedChartTab.GRADE)
             }
             add(ExpandedChartTab.ACCEL)
+            if (series.hasRoughness) add(ExpandedChartTab.ROUGHNESS)
+            if (series.hasLean) add(ExpandedChartTab.LEAN)
             add(ExpandedChartTab.GPS_ACC)
             if (series.hasHeartRate) add(ExpandedChartTab.HEART_RATE)
             if (series.kmSplits.isNotEmpty()) add(ExpandedChartTab.SPLITS)
@@ -279,6 +283,30 @@ fun ExpandedChartsOverlay(
                             scrubFraction = scrubFraction,
                             onScrub = onScrubFractionChange
                         )
+                        if (series.hasRoughness) {
+                            ChartDetailCard(
+                                title = "КАЧЕСТВО ДОРОГИ (ТРЯСКА, м/с²)",
+                                samples = series.roughnessRms,
+                                color = Color(0xFFF59E0B),
+                                unit = " м/с²",
+                                heightDp = 105,
+                                scrubFraction = scrubFraction,
+                                onScrub = onScrubFractionChange
+                            )
+                        }
+                        if (series.hasLean) {
+                            ChartDetailCard(
+                                title = "КРЕН В ПОВОРОТАХ (°)",
+                                samples = series.leanAngleDeg,
+                                color = Color(0xFF38BDF8),
+                                negativeColor = Color(0xFFA78BFA),
+                                bipolarZeroLine = true,
+                                unit = "°",
+                                heightDp = 105,
+                                scrubFraction = scrubFraction,
+                                onScrub = onScrubFractionChange
+                            )
+                        }
                         ChartDetailCard(
                             title = "ТОЧНОСТЬ GPS (±м)",
                             samples = series.gpsAccuracyM,
@@ -363,6 +391,34 @@ fun ExpandedChartsOverlay(
                             onScrub = onScrubFractionChange
                         )
                         StatsSummaryCard(series.accelMs2, "м/с²", palette.accent)
+                    }
+
+                    ExpandedChartTab.ROUGHNESS -> {
+                        ChartDetailCard(
+                            title = "ТРЯСКА И КАЧЕСТВО ПОКРЫТИЯ (ВЫШЕ = ХУЖЕ)",
+                            samples = series.roughnessRms,
+                            color = Color(0xFFF59E0B),
+                            unit = " м/с²",
+                            heightDp = 240,
+                            scrubFraction = scrubFraction,
+                            onScrub = onScrubFractionChange
+                        )
+                        StatsSummaryCard(series.roughnessRms, "м/с²", Color(0xFFF59E0B))
+                    }
+
+                    ExpandedChartTab.LEAN -> {
+                        ChartDetailCard(
+                            title = "КРЕН В ПОВОРОТАХ (ЛЕВО / ПРАВО)",
+                            samples = series.leanAngleDeg,
+                            color = Color(0xFF38BDF8),
+                            negativeColor = Color(0xFFA78BFA),
+                            bipolarZeroLine = true,
+                            unit = "°",
+                            heightDp = 240,
+                            scrubFraction = scrubFraction,
+                            onScrub = onScrubFractionChange
+                        )
+                        StatsSummaryCard(series.leanAngleDeg, "°", Color(0xFF38BDF8))
                     }
 
                     ExpandedChartTab.GPS_ACC -> {

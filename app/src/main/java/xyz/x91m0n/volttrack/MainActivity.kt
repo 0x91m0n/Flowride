@@ -72,6 +72,7 @@ import xyz.x91m0n.volttrack.ui.screens.DashModeScreen
 import xyz.x91m0n.volttrack.ui.screens.DragModeScreen
 import xyz.x91m0n.volttrack.ui.screens.ExpandedChartsOverlay
 import xyz.x91m0n.volttrack.ui.screens.ExpandedMusicPlayerOverlay
+import xyz.x91m0n.volttrack.ui.screens.FreezeZonePickerOverlay
 import xyz.x91m0n.volttrack.ui.screens.HistoryTabContent
 import xyz.x91m0n.volttrack.ui.screens.MaintenanceTabContent
 import xyz.x91m0n.volttrack.ui.screens.MapHudOverlay
@@ -119,6 +120,7 @@ class MainActivity : ComponentActivity() {
                     state.isDragModeOpen -> viewModel.setDragModeOpen(false)
                     state.isDashMode -> viewModel.setDashMode(false)
                     state.isPickingPrivacyZone -> viewModel.cancelPrivacyZonePicker()
+                    state.isPickingFreezeZone -> viewModel.cancelFreezeZonePicker()
                     state.isRouteSearchOpen -> viewModel.setRouteSearchOpen(false)
                     state.isSelectingNavRoute -> viewModel.clearActiveRoute()
                     state.pendingLongPressTarget != null -> viewModel.dismissLongPressTarget()
@@ -354,6 +356,9 @@ class MainActivity : ComponentActivity() {
                             inspectedRidePoints = state.inspectedDisplayPoints,
                             privacyZones = state.mapPrivacyZones,
                             draftPrivacyZone = state.draftPrivacyCircle,
+                            freezeZones = state.mapFreezeZones,
+                            draftFreezeZone = state.draftFreezeCircle,
+                            impactPins = state.inspectedImpactPins,
                             showHeatmap = state.showHeatmap,
                             heatmapTracks = state.heatmapTracks,
                             gpxGuidePoints = state.gpxGuidePoints,
@@ -396,6 +401,9 @@ class MainActivity : ComponentActivity() {
                             inspectedRidePoints = state.inspectedDisplayPoints,
                             privacyZones = state.mapPrivacyZones,
                             draftPrivacyZone = state.draftPrivacyCircle,
+                            freezeZones = state.mapFreezeZones,
+                            draftFreezeZone = state.draftFreezeCircle,
+                            impactPins = state.inspectedImpactPins,
                             showHeatmap = state.showHeatmap,
                             heatmapTracks = state.heatmapTracks,
                             gpxGuidePoints = state.gpxGuidePoints,
@@ -449,6 +457,16 @@ class MainActivity : ComponentActivity() {
                             onSnapToGps = viewModel::recenterCamera,
                             onCancel = viewModel::cancelPrivacyZonePicker,
                             onSave = viewModel::savePickedPrivacyZone
+                        )
+                    } else if (state.isPickingFreezeZone) {
+                        FreezeZonePickerOverlay(
+                            draft = state.freezeZoneDraft,
+                            mapCenterLat = state.mapCenterLat,
+                            mapCenterLng = state.mapCenterLng,
+                            onUpdateDraft = viewModel::updateFreezeZoneDraft,
+                            onSnapToGps = viewModel::recenterCamera,
+                            onCancel = viewModel::cancelFreezeZonePicker,
+                            onSave = viewModel::savePickedFreezeZone
                         )
                     } else if (state.isEditingTrack) {
                         TrackEditorOverlay(
@@ -520,6 +538,7 @@ class MainActivity : ComponentActivity() {
                             onOpenNavRouteSelector = viewModel::openNavRouteSelector,
                             onClearActiveRoute = viewModel::clearActiveRoute,
                             onOpenWeatherDetail = { viewModel.setWeatherDetailOpen(true) },
+                            onResetGpsAntiSpoof = viewModel::resetGpsAntiSpoof,
                             onOpenYearWrapped = { viewModel.setYearWrappedOpen(true) },
                             onClearGpxGuide = viewModel::clearGpxGuide,
                             onOpenDashMode = { viewModel.setDashMode(true) },
@@ -639,6 +658,8 @@ class MainActivity : ComponentActivity() {
                                     onPause = viewModel::pauseRide,
                                     onStop = viewModel::stopRide,
                                     onShortTapStopHint = { viewModel.showMessage("Удерживайте кнопку «Стоп» для завершения") },
+                                    onToggleMountMode = viewModel::setPhoneMountMode,
+                                    onCalibrateMount = viewModel::calibratePhoneMount,
                                     historyContent = {
                                         HistoryTabContent(
                                             rides = state.rides,
@@ -663,6 +684,7 @@ class MainActivity : ComponentActivity() {
                                         SettingsTabContent(
                                             profile = state.profile,
                                             privacyZones = state.privacyZones,
+                                            freezeZones = state.freezeZones,
                                             offlineMapState = state.offlineMapState,
                                             heartRateState = state.heartRateState,
                                             isMiFitnessInstalled = state.isMiFitnessInstalled,
@@ -724,6 +746,11 @@ class MainActivity : ComponentActivity() {
                                             onOpenPrivacyZonePicker = viewModel::openPrivacyZonePicker,
                                             onTogglePrivacyZone = viewModel::togglePrivacyZone,
                                             onDeletePrivacyZone = viewModel::deletePrivacyZone,
+                                            onOpenFreezeZonePicker = viewModel::openFreezeZonePicker,
+                                            onToggleFreezeZone = viewModel::toggleFreezeZone,
+                                            onDeleteFreezeZone = viewModel::deleteFreezeZone,
+                                            onSetPhoneMountMode = viewModel::setPhoneMountMode,
+                                            onCalibratePhoneMount = viewModel::calibratePhoneMount,
                                             onToggleAutoUpdate = viewModel::toggleAutoUpdate,
                                             onCheckUpdatesNow = { viewModel.checkForUpdates(manual = true) },
                                             onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
@@ -793,6 +820,7 @@ class MainActivity : ComponentActivity() {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                                 WeatherDetailOverlay(
                                     snapshot = snap,
+                                    isRefreshing = state.isRefreshingWeather,
                                     onRefresh = viewModel::refreshWeatherNow,
                                     onDismiss = { viewModel.setWeatherDetailOpen(false) }
                                 )

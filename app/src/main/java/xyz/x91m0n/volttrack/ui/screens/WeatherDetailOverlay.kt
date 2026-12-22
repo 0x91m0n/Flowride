@@ -10,11 +10,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,7 +32,9 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WaterDrop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,6 +63,7 @@ import java.util.Locale
 @Composable
 fun WeatherDetailOverlay(
     snapshot: WeatherSnapshot,
+    isRefreshing: Boolean = false,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -77,9 +82,11 @@ fun WeatherDetailOverlay(
 
     Box(
         modifier = Modifier
-            .fillMaxWidth()
+            .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.62f))
-            .clickable(onClick = onDismiss),
+            .clickable(onClick = onDismiss)
+            .statusBarsPadding()
+            .padding(top = 14.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
         Column(
@@ -145,9 +152,19 @@ fun WeatherDetailOverlay(
                             color = palette.textSecondary
                         )
                     }
-                    Row {
-                        IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Rounded.Refresh, "Обновить", tint = palette.accent)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isRefreshing) {
+                            Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = palette.accent
+                                )
+                            }
+                        } else {
+                            IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
+                                Icon(Icons.Rounded.Refresh, "Обновить", tint = palette.accent)
+                            }
                         }
                         IconButton(onClick = onDismiss, modifier = Modifier.size(38.dp)) {
                             Icon(Icons.Rounded.Close, "Закрыть", tint = palette.textSecondary)

@@ -96,4 +96,32 @@ class OsrmMapMatcherTest {
         val ts = OsrmMapMatcher.buildStrictlyIncreasingTimestamps(sameSecond)
         assertEquals(listOf(10L, 11L, 12L), ts)
     }
+
+    @Test
+    fun splitsSmartSegmentsAndEvaluatesMatchQuality() {
+        val pts = listOf(
+            LiveTrackPoint(1_000L, 57.1520, 65.5270, smoothedSpeedKmh = 20f),
+            LiveTrackPoint(3_000L, 57.1520, 65.5276, smoothedSpeedKmh = 20f),
+            // 30s time gap (Freeze Zone / elevator) -> splits segment
+            LiveTrackPoint(33_000L, 57.1535, 65.5276, smoothedSpeedKmh = 20f),
+            LiveTrackPoint(35_000L, 57.1535, 65.5282, smoothedSpeedKmh = 20f)
+        )
+        val segments = OsrmMapMatcher.splitIntoSmartSegments(pts)
+        assertEquals(2, segments.size)
+
+        val clean = listOf(
+            57.15202 to 65.52701,
+            57.15202 to 65.52761
+        )
+        val score = OsrmMapMatcher.evaluateMatchedSegment(segments.first(), clean)
+        assertTrue(score != null && score < 5.0)
+
+        // Overpass jump > 38m rejected so courtyard/bridge stays raw GPS
+        val overpassJump = listOf(
+            57.15200 to 65.52700,
+            57.15250 to 65.52730,
+            57.15200 to 65.52760
+        )
+        assertEquals(null, OsrmMapMatcher.evaluateMatchedSegment(segments.first(), overpassJump))
+    }
 }

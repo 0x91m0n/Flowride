@@ -55,6 +55,7 @@ import xyz.x91m0n.volttrack.domain.Formatters
 import xyz.x91m0n.volttrack.domain.model.AppTab
 import xyz.x91m0n.volttrack.domain.model.LiveTelemetryState
 import xyz.x91m0n.volttrack.domain.model.TrackingStatus
+import xyz.x91m0n.volttrack.ui.components.GMeterWidget
 import xyz.x91m0n.volttrack.ui.components.MetricAreaChart
 import xyz.x91m0n.volttrack.ui.components.SpeedZonesBarChart
 import xyz.x91m0n.volttrack.ui.theme.HoldToStopButton
@@ -85,6 +86,8 @@ fun TelemetrySheetContent(
     onPause: () -> Unit,
     onStop: () -> Unit,
     onShortTapStopHint: () -> Unit,
+    onToggleMountMode: (String) -> Unit = {},
+    onCalibrateMount: () -> Unit = {},
     historyContent: @Composable () -> Unit,
     maintenanceContent: @Composable () -> Unit,
     settingsContent: @Composable () -> Unit
@@ -374,7 +377,9 @@ fun TelemetrySheetContent(
                     AppTab.TELEMETRY -> TelemetryDetailsTab(
                         telemetry = telemetry,
                         showBatteryMetrics = showBatteryMetrics,
-                        estimatedRangeKm = estimatedRangeKm
+                        estimatedRangeKm = estimatedRangeKm,
+                        onToggleMountMode = onToggleMountMode,
+                        onCalibrateMount = onCalibrateMount
                     )
                     AppTab.HISTORY -> historyContent()
                     AppTab.MAINTENANCE -> maintenanceContent()
@@ -389,7 +394,9 @@ fun TelemetrySheetContent(
 private fun TelemetryDetailsTab(
     telemetry: LiveTelemetryState,
     showBatteryMetrics: Boolean,
-    estimatedRangeKm: Double?
+    estimatedRangeKm: Double?,
+    onToggleMountMode: (String) -> Unit = {},
+    onCalibrateMount: () -> Unit = {}
 ) {
     val palette = LocalVoltPalette.current
     Column(
@@ -455,6 +462,13 @@ private fun TelemetryDetailsTab(
                 }
             }
         }
+
+        // Live 2D G-Meter, Lean Angle, Road Roughness, Impact Counter & Barometer
+        GMeterWidget(
+            telemetry = telemetry,
+            onToggleMountMode = onToggleMountMode,
+            onCalibrateMount = onCalibrateMount
+        )
 
         // Speed chart
         OledCard(modifier = Modifier.fillMaxWidth()) {

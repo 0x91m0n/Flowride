@@ -49,6 +49,18 @@ class RideTelemetryEngine(
     private var startVoltage: Double? = null
     private var weather: WeatherSnapshot? = null
 
+    // Freeze zone, anti-spoof & IMU state
+    private var isInFreezeZone: Boolean = false
+    private var activeFreezeZoneName: String? = null
+    private var wasFrozenLastTick: Boolean = false
+    private var gpsSpoofSuspected: Boolean = false
+    private var gpsSpoofJumpKm: Double? = null
+    private var gnssSatellitesUsed: Int? = null
+    private var latestImuSnapshot: ImuLiveSnapshot = ImuLiveSnapshot()
+    private var roughnessSum: Double = 0.0
+    private var roughnessCount: Int = 0
+    private var rideMaxLeanAngleDeg: Float = 0f
+
     private val speedWindow = ArrayDeque<Float>(smoothingWindowSize)
     private val trackPoints = mutableListOf<LiveTrackPoint>()
     private val speedHistory = mutableListOf<Float>()
@@ -180,6 +192,31 @@ class RideTelemetryEngine(
         weather = snapshot
     }
 
+    fun setImuSnapshot(imu: ImuLiveSnapshot, satCount: Int? = gnssSatellitesUsed) {
+        latestImuSnapshot = imu
+        gnssSatellitesUsed = satCount
+    }
+
+    fun setSpoofAlert(suspected: Boolean, jumpKm: Double? = null, satCount: Int? = gnssSatellitesUsed) {
+        gpsSpoofSuspected = suspected
+        gpsSpoofJumpKm = if (suspected) jumpKm else null
+        gnssSatellitesUsed = satCount
+    }
+
+    fun getRideSensorSummary(): RideSensorSummary = RideSensorSummary(
+        avgRoughnessRms = if (roughnessCount > 0) (roughnessSum / roughnessCount).toFloat() else null,
+        maxShockG = latestImuSnapshot.peakShockG.takeIf { it > 0.1f },
+        impactCount = latestImuSnapshot.impactCount,
+        maxLeanAngleDeg = rideMaxLeanAngleDeg.takeIf { it > 0.1f }
+    )
+
+    data class RideSensorSummary(
+        val avgRoughnessRms: Float?,
+        val maxShockG: Float?,
+        val impactCount: Int,
+        val maxLeanAngleDeg: Float?
+    )
+
     fun advanceClock(nowMs: Long = System.currentTimeMillis()): LiveTelemetryState {
         val dt = (nowMs - lastTickWallMs).coerceAtLeast(0L)
         lastTickWallMs = nowMs
@@ -210,14 +247,44 @@ class RideTelemetryEngine(
         bearingDeg: Float?,
         accuracyMeters: Float,
         timestampMs: Long,
-        heartRateBpm: Int? = currentHeartRateBpm
+        heartRateBpm: Int? = currentHeartRateBpm,
+        roughnessRms: Float? = null,
+        leanAngleDeg: Float? = null,
+        peakShockG: Float? = null,
+        isFrozen: Boolean = false,
+        freezeZoneName: String? = null,
+        imuIsMoving: Boolean = false,
+        gnssSatellitesUsed: Int? = null
     ): ProcessResult {
         currentAccuracyMeters = accuracyMeters
+        if (gnssSatellitesUsed != null) {
+            this.gnssSatellitesUsed = gnssSatellitesUsed
+        }
         if (altitudeMeters != 0.0) {
             currentAltitudeMeters = altitudeMeters
         }
         if (heartRateBpm != null) {
             currentHeartRateBpm = heartRateBpm
+        }
+
+        isInFreezeZone = isFrozen
+        activeFreezeZoneName = if (isFrozen) freezeZoneName else null
+
+        // Freeze Zone suppression (e.g. bridge elevator / tunnel): pause distance & points cleanly
+        if (isFrozen && (status == TrackingStatus.RECORDING || status == TrackingStatus.AUTO_PAUSED)) {
+            wasFrozenLastTick = true
+            currentSpeedKmh = 0f
+            currentAccelMs2 = 0f
+            advanceClock(timestampMs)
+            return ProcessResult(null, snapshot())
+        }
+        if (wasFrozenLastTick && !isFrozen) {
+            // Avoid bridging elevator / tunnel gap with a fake jump or bogus distance
+            wasFrozenLastTick = false
+            lastValidPoint = null
+            pendingJumpAnchor = null
+            consecutiveJumpCount = 0
+            speedWindow.clear()
         }
 
         // Reject noisy GPS fixes from track/distance, but keep map marker responsive on coarse urban fixes (<= 85m)
@@ -284,9 +351,13 @@ class RideTelemetryEngine(
             else -> computedSpeedKmh
         }
 
-        // Reject impossible GPS teleport spikes, but re-anchor after 3 consistent fixes
-        // so a stale initial fix can never permanently deadlock recording.
+        // Reject impossible GPS teleport spikes, allow re-anchor for local moves (<= 1.5 km) or initial stale fix
+        // (indoor 30 km teleports are already blocked upstream by GpsAntiSpoofFilter).
         if (prev != null && (computedSpeedKmh > maxPlausibleSpeedKmh || rawSpeedKmh > maxPlausibleSpeedKmh)) {
+            val allowReanchor = segmentDistMeters <= 1500.0 || (trackPoints.size <= 1 && !gpsSpoofSuspected)
+            if (!allowReanchor) {
+                return ProcessResult(null, snapshot())
+            }
             val candidatePoint = LiveTrackPoint(
                 timestampMs = timestampMs,
                 latitude = latitude,
@@ -296,7 +367,10 @@ class RideTelemetryEngine(
                 smoothedSpeedKmh = 0f,
                 bearingDeg = bearingDeg ?: prev.bearingDeg,
                 accuracyMeters = accuracyMeters,
-                heartRateBpm = heartRateBpm
+                heartRateBpm = heartRateBpm,
+                roughnessRms = roughnessRms,
+                leanAngleDeg = leanAngleDeg,
+                peakShockG = peakShockG
             )
             val anchor = pendingJumpAnchor
             if (anchor != null &&
@@ -403,8 +477,20 @@ class RideTelemetryEngine(
             smoothedSpeedKmh = smoothed,
             bearingDeg = resolvedBearing,
             accuracyMeters = accuracyMeters,
-            heartRateBpm = heartRateBpm
+            heartRateBpm = heartRateBpm,
+            roughnessRms = roughnessRms,
+            leanAngleDeg = leanAngleDeg,
+            peakShockG = peakShockG
         )
+
+        if (isMovingSample && roughnessRms != null && roughnessRms > 0.01f) {
+            roughnessSum += roughnessRms
+            roughnessCount++
+        }
+        if (leanAngleDeg != null) {
+            val absLean = kotlin.math.abs(leanAngleDeg)
+            if (absLean > rideMaxLeanAngleDeg) rideMaxLeanAngleDeg = absLean
+        }
 
         val shouldAppend = trackPoints.isEmpty() || (isMovingSample && segmentDistMeters >= 0.8)
         if (shouldAppend) {
@@ -467,7 +553,23 @@ class RideTelemetryEngine(
             weatherWindDirDeg = weather?.windDirectionDeg,
             weatherCode = weather?.weatherCode,
             weatherLabel = weather?.label,
-            weatherSnapshot = weather
+            weatherSnapshot = weather,
+            forwardG = latestImuSnapshot.forwardG,
+            lateralG = latestImuSnapshot.lateralG,
+            leanAngleDeg = latestImuSnapshot.leanAngleDeg,
+            roadRoughnessRms = latestImuSnapshot.roadRoughnessRms,
+            roadQualityLabel = latestImuSnapshot.roadQualityLabel,
+            peakShockG = latestImuSnapshot.peakShockG,
+            impactCount = latestImuSnapshot.impactCount,
+            hasBarometer = latestImuSnapshot.hasBarometer,
+            baroPressureHpa = latestImuSnapshot.baroPressureHpa,
+            phoneMountMode = latestImuSnapshot.phoneMountMode,
+            isMountCalibrated = latestImuSnapshot.isMountCalibrated,
+            isInFreezeZone = isInFreezeZone,
+            activeFreezeZoneName = activeFreezeZoneName,
+            gpsSpoofSuspected = gpsSpoofSuspected,
+            gpsSpoofJumpKm = gpsSpoofJumpKm,
+            gnssSatellitesUsed = gnssSatellitesUsed
         )
     }
 
@@ -501,6 +603,12 @@ class RideTelemetryEngine(
         heartRateHistory.clear()
         lastHistorySampleMs = 0L
         startVoltage = null
+        isInFreezeZone = false
+        activeFreezeZoneName = null
+        wasFrozenLastTick = false
+        roughnessSum = 0.0
+        roughnessCount = 0
+        rideMaxLeanAngleDeg = 0f
     }
 
     companion object {

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.BluetoothSearching
 import androidx.compose.material.icons.automirrored.rounded.DirectionsBike
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.AddLocationAlt
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.BatteryChargingFull
@@ -95,6 +96,7 @@ import androidx.core.content.ContextCompat
 import xyz.x91m0n.volttrack.BuildConfig
 import xyz.x91m0n.volttrack.ble.HeartRateBleState
 import xyz.x91m0n.volttrack.ble.HrConnectionState
+import xyz.x91m0n.volttrack.data.db.FreezeZoneEntity
 import xyz.x91m0n.volttrack.data.db.PrivacyZoneEntity
 import xyz.x91m0n.volttrack.data.db.ScooterProfileEntity
 import xyz.x91m0n.volttrack.map.MapStyleOption
@@ -116,8 +118,8 @@ import java.util.Locale
 private enum class SettingsSection(val id: String, val searchBlob: String) {
     APPEARANCE("appearance", "тема оформление цвет снег новый год батарея экран компактные иконки закреплённые кнопки"),
     MAP("map", "карта стиль день ночь 3d здания пробки яндекс mapkit osm офлайн район город"),
-    MARKER_DASH("marker_dash", "указатель курсор точка фото приборка спидометр скорость лимит драг замер разгон эффекты фара стоп сигнал пульсация"),
-    WEATHER_MUSIC("weather_music", "погода яндекс open-meteo снег музыка плеер скипы приватные зоны обрезка gpx"),
+    MARKER_DASH("marker_dash", "указатель курсор точка фото приборка спидометр скорость лимит драг замер разгон эффекты фара стоп сигнал пульсация датчики imu акселерометр карман руль калибровка крен g-метр"),
+    WEATHER_MUSIC("weather_music", "погода яндекс open-meteo снег музыка плеер скипы приватные зоны заморозка лифт мост тоннель обрезка gpx"),
     BATTERY_PERMS("battery_perms", "батарея вольтаж одометр пробег ёмкость банки автопауза светофор разрешения права геолокация фон физическая активность движение"),
     UPDATES_FEEDBACK("updates_feedback", "обновления версия github автообновление apk обратная связь telegram телеграм gnomecore баг идея вопрос отзыв"),
     ADVANCED("advanced", "дополнительно gpx маршрут резервная копия бэкап экспорт импорт webhook tasker nfc debug тест часы браслет mi band ble пульс health connect")
@@ -127,6 +129,7 @@ private enum class SettingsSection(val id: String, val searchBlob: String) {
 fun SettingsTabContent(
     profile: ScooterProfileEntity,
     privacyZones: List<PrivacyZoneEntity>,
+    freezeZones: List<FreezeZoneEntity> = emptyList(),
     offlineMapState: OfflineMapUiState,
     heartRateState: HeartRateBleState,
     isMiFitnessInstalled: Boolean,
@@ -186,6 +189,11 @@ fun SettingsTabContent(
     onOpenPrivacyZonePicker: () -> Unit,
     onTogglePrivacyZone: (PrivacyZoneEntity) -> Unit,
     onDeletePrivacyZone: (PrivacyZoneEntity) -> Unit,
+    onOpenFreezeZonePicker: () -> Unit = {},
+    onToggleFreezeZone: (FreezeZoneEntity) -> Unit = {},
+    onDeleteFreezeZone: (FreezeZoneEntity) -> Unit = {},
+    onSetPhoneMountMode: (String) -> Unit = {},
+    onCalibratePhoneMount: () -> Unit = {},
     onToggleAutoUpdate: (Boolean) -> Unit = {},
     onCheckUpdatesNow: () -> Unit = {},
     onDownloadAndInstallUpdate: () -> Unit = {},
@@ -612,6 +620,46 @@ fun SettingsTabContent(
                 )
 
                 HorizontalDivider(thickness = 1.dp, color = palette.border)
+                Text("ДАТЧИКИ (IMU / КРЕН / ПОКРЫТИЕ)", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                Text(
+                    text = "В режиме «В кармане» тряска и удары определяются по 3D-вектору гравитации, а крен и боковые G считаются по траектории GPS.",
+                    style = VoltTypography.labelMicro,
+                    color = palette.textSecondary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val isPocket = profile.phoneMountMode != "mount"
+                    OledActionButton(
+                        text = "В кармане",
+                        containerColor = if (isPocket) palette.accent else palette.surfaceElevated,
+                        contentColor = if (isPocket) palette.onAccent else palette.textPrimary,
+                        borderColor = if (isPocket) palette.accent else palette.border,
+                        onClick = { onSetPhoneMountMode("pocket") },
+                        modifier = Modifier.weight(1f),
+                        minHeight = 38.dp
+                    )
+                    OledActionButton(
+                        text = "На руле",
+                        containerColor = if (!isPocket) palette.accent else palette.surfaceElevated,
+                        contentColor = if (!isPocket) palette.onAccent else palette.textPrimary,
+                        borderColor = if (!isPocket) palette.accent else palette.border,
+                        onClick = { onSetPhoneMountMode("mount") },
+                        modifier = Modifier.weight(1f),
+                        minHeight = 38.dp
+                    )
+                }
+                if (profile.phoneMountMode == "mount") {
+                    OledActionButton(
+                        text = "Калибровать 0° на руле",
+                        containerColor = palette.surfaceElevated,
+                        contentColor = palette.accent,
+                        borderColor = palette.accent.copy(alpha = 0.55f),
+                        onClick = onCalibratePhoneMount,
+                        modifier = Modifier.fillMaxWidth(),
+                        minHeight = 38.dp
+                    )
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = palette.border)
                 OledActionButton(
                     text = "Открыть Драг-замер (0–30 / 0–60)",
                     icon = Icons.Rounded.Timer,
@@ -726,6 +774,48 @@ fun SettingsTabContent(
                             colors = SwitchDefaults.colors(checkedThumbColor = palette.onAccent, checkedTrackColor = palette.accent)
                         )
                         IconButton(onClick = { onDeletePrivacyZone(zone) }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.DeleteOutline, "Удалить", tint = palette.danger, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = palette.border)
+                Text("ТОЧКИ ЗАМОРОЗКИ GPS (ЛИФТ / МОСТ / ТОННЕЛЬ)", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                Text(
+                    text = "Внутри зоны трек и дистанция встают на мягкую паузу (20–150 м), чтобы подъём в лифте не ломал маршрут.",
+                    style = VoltTypography.labelMicro,
+                    color = palette.textSecondary
+                )
+                OledActionButton(
+                    text = "Добавить точку заморозки",
+                    icon = Icons.Rounded.AcUnit,
+                    containerColor = palette.surfaceElevated,
+                    contentColor = Color(0xFF38BDF8),
+                    borderColor = Color(0xFF38BDF8).copy(alpha = 0.55f),
+                    onClick = onOpenFreezeZonePicker,
+                    modifier = Modifier.fillMaxWidth(),
+                    minHeight = 40.dp
+                )
+                freezeZones.forEach { fz ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(palette.background, RoundedCornerShape(10.dp))
+                            .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(fz.name, style = VoltMaterialTypography.titleMedium, color = palette.textPrimary)
+                            TnumText("${fz.radiusMeters.toInt()} м · заморозка GPS", VoltTypography.labelMicro, color = Color(0xFF38BDF8))
+                        }
+                        Switch(
+                            checked = fz.enabled,
+                            onCheckedChange = { onToggleFreezeZone(fz) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF06131C), checkedTrackColor = Color(0xFF38BDF8))
+                        )
+                        IconButton(onClick = { onDeleteFreezeZone(fz) }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Rounded.DeleteOutline, "Удалить", tint = palette.danger, modifier = Modifier.size(18.dp))
                         }
                     }

@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import xyz.x91m0n.volttrack.ble.HeartRateBleManager
 import xyz.x91m0n.volttrack.ble.HrConnectionState
 import xyz.x91m0n.volttrack.data.VoltTrackRepository
+import xyz.x91m0n.volttrack.data.db.FreezeZoneEntity
 import xyz.x91m0n.volttrack.data.db.RideEntity
 import xyz.x91m0n.volttrack.domain.BatteryCalculator
 import xyz.x91m0n.volttrack.domain.model.LiveTelemetryState
@@ -56,10 +57,12 @@ class RideSessionCoordinator(
     private val context: Context,
     val repository: VoltTrackRepository,
     val mediaMonitor: MediaPlaybackMonitor,
-    val heartRateManager: HeartRateBleManager
+    val heartRateManager: HeartRateBleManager,
+    val sensorManager: ScooterSensorManager
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val engine = RideTelemetryEngine()
+    private val antiSpoofFilter = GpsAntiSpoofFilter()
     private val mockSimulator = MockRideSimulator()
     private val previewFusedClient: FusedLocationProviderClient by lazy {
         LocationServices.getFusedLocationProviderClient(context)
@@ -73,7 +76,11 @@ class RideSessionCoordinator(
 
     private var activeRideId: Long? = null
     private var weatherFetchedForRide: Boolean = false
-    private var previewWeatherFetched: Boolean = false
+    private var lastWeatherFetchMs: Long = 0L
+    private var lastWeatherCoords: Pair<Double, Double>? = null
+    private var weatherFetchInFlight: Boolean = false
+    private var enabledFreezeZones: List<FreezeZoneEntity> = emptyList()
+    private var activeFreezeZoneId: Long? = null
     private var lastRealFix: Location? = null
     private var previewUpdatesActive = false
     private val pendingPointBuffer = mutableListOf<LiveTrackPoint>()
@@ -98,6 +105,29 @@ class RideSessionCoordinator(
             repository.profileFlow.collect { profile ->
                 engine.configureAutoPause(profile.autoPauseEnabled, profile.autoPauseDelaySec)
                 mediaMonitor.setMinListenSeconds(profile.minTrackListenSec)
+                sensorManager.setMountMode(profile.phoneMountMode)
+            }
+        }
+
+        scope.launch {
+            repository.freezeZonesFlow.collect { zones ->
+                enabledFreezeZones = zones.filter { it.enabled }
+            }
+        }
+
+        // Observe live pocket-aware IMU telemetry & impact events
+        scope.launch {
+            sensorManager.imuState.collect { imu ->
+                engine.setImuSnapshot(imu, sensorManager.gnssSatellitesUsed)
+                val impactG = sensorManager.imuEngine.consumeImpactEvent()
+                if (impactG != null && _telemetry.value.status == TrackingStatus.RECORDING) {
+                    _events.tryEmit(
+                        SessionEvent.ShowToast(
+                            "Зафиксирован удар (${String.format(java.util.Locale.US, "%.1f", impactG)}G)"
+                        )
+                    )
+                }
+                _telemetry.value = engine.snapshot()
             }
         }
 
@@ -158,6 +188,7 @@ class RideSessionCoordinator(
 
     @SuppressLint("MissingPermission")
     fun startForegroundLocationPreview() {
+        sensorManager.start()
         if (!hasAnyLocationPermission()) return
         if (previewUpdatesActive) return
 
@@ -188,6 +219,36 @@ class RideSessionCoordinator(
             previewFusedClient.removeLocationUpdates(previewCallback)
             previewUpdatesActive = false
         }
+        if (_telemetry.value.status == TrackingStatus.IDLE) {
+            sensorManager.stop()
+        }
+    }
+
+    fun resetGpsAntiSpoofAnchor() {
+        antiSpoofFilter.resetTrustAnchor()
+        engine.setSpoofAlert(false, null, sensorManager.gnssSatellitesUsed)
+        _telemetry.value = engine.snapshot()
+        _events.tryEmit(SessionEvent.ShowToast("Фильтр GPS сброшен — ожидание свежей точки"))
+    }
+
+    private fun checkActiveFreezeZone(lat: Double, lng: Double): FreezeZoneEntity? {
+        val zones = enabledFreezeZones
+        if (zones.isEmpty()) {
+            activeFreezeZoneId = null
+            return null
+        }
+        val currentId = activeFreezeZoneId
+        for (z in zones) {
+            val dist = xyz.x91m0n.volttrack.map.SpeedGradientBuilder.haversineMeters(lat, lng, z.latitude, z.longitude)
+            // 12 m exit hysteresis prevents flickering right on the circle boundary
+            val effectiveRadius = if (z.id == currentId) z.radiusMeters + 12.0 else z.radiusMeters
+            if (dist <= effectiveRadius) {
+                activeFreezeZoneId = z.id
+                return z
+            }
+        }
+        activeFreezeZoneId = null
+        return null
     }
 
     private suspend fun tryAutoConnectSavedHrSensor() {
@@ -210,6 +271,10 @@ class RideSessionCoordinator(
         weatherFetchedForRide = false
         pendingPointBuffer.clear()
         committedTrackRowIds.clear()
+        activeFreezeZoneId = null
+        sensorManager.start()
+        sensorManager.imuEngine.resetRideMetrics()
+        sensorManager.imuEngine.setRecording(true)
         mediaMonitor.resetRideFilterKeepingCurrent()
 
         val initial = engine.startRide(nowMs = now, mockMode = false, startVoltage = startVoltage)
@@ -323,6 +388,10 @@ class RideSessionCoordinator(
         weatherFetchedForRide = false
         pendingPointBuffer.clear()
         committedTrackRowIds.clear()
+        activeFreezeZoneId = null
+        sensorManager.start()
+        sensorManager.imuEngine.resetRideMetrics()
+        sensorManager.imuEngine.setRecording(true)
         mediaMonitor.resetRideFilterKeepingCurrent()
 
         val startLat = lastRealFix?.latitude ?: fallbackLat
@@ -365,8 +434,33 @@ class RideSessionCoordinator(
     }
 
     fun onGpsLocation(location: Location) {
-        lastRealFix = location
         if (_telemetry.value.isMockMode && _telemetry.value.status != TrackingStatus.IDLE) return
+
+        val nowMs = System.currentTimeMillis()
+        val acc = if (location.hasAccuracy()) location.accuracy else 10f
+        val imuNow = sensorManager.imuEngine.snapshot(nowMs)
+        val satCount = sensorManager.gnssSatellitesUsed
+
+        // Anti-spoof guard catches indoor 30 km university/РЭБ teleports even with fake ±9–15m accuracy!
+        when (val decision = antiSpoofFilter.evaluate(
+            lat = location.latitude,
+            lng = location.longitude,
+            accuracyMeters = acc,
+            timestampMs = nowMs,
+            imuIsMoving = imuNow.imuIsMoving,
+            gnssSatellitesUsed = satCount
+        )) {
+            is SpoofDecision.RejectedSpoof -> {
+                engine.setSpoofAlert(true, decision.jumpKm, satCount)
+                _telemetry.value = engine.snapshot()
+                return
+            }
+            SpoofDecision.Trusted -> {
+                engine.setSpoofAlert(false, null, satCount)
+            }
+        }
+
+        lastRealFix = location
 
         handleIncomingCoordinate(
             latitude = location.latitude,
@@ -374,14 +468,23 @@ class RideSessionCoordinator(
             altitudeMeters = if (location.hasAltitude()) location.altitude else 0.0,
             reportedSpeedMs = if (location.hasSpeed()) location.speed else null,
             bearingDeg = if (location.hasBearing()) location.bearing else null,
-            accuracyMeters = if (location.hasAccuracy()) location.accuracy else 10f,
-            timestampMs = System.currentTimeMillis()
+            accuracyMeters = acc,
+            timestampMs = nowMs
         )
 
-        if (!previewWeatherFetched && _telemetry.value.status == TrackingStatus.IDLE) {
-            previewWeatherFetched = true
+        // Smart weather refresh only on trusted fixes (>15 min old OR moved >5 km)
+        if (_telemetry.value.status == TrackingStatus.IDLE && shouldAutoRefreshWeather(location.latitude, location.longitude, nowMs)) {
             refreshPreviewWeather(location.latitude, location.longitude)
         }
+    }
+
+    private fun shouldAutoRefreshWeather(lat: Double, lng: Double, nowMs: Long): Boolean {
+        if (weatherFetchInFlight) return false
+        val ageMs = nowMs - lastWeatherFetchMs
+        if (lastWeatherFetchMs == 0L || ageMs >= WEATHER_TTL_MS) return true
+        val prev = lastWeatherCoords ?: return true
+        val movedM = xyz.x91m0n.volttrack.map.SpeedGradientBuilder.haversineMeters(prev.first, prev.second, lat, lng)
+        return movedM >= WEATHER_MOVE_METERS
     }
 
     private fun handleIncomingCoordinate(
@@ -394,6 +497,10 @@ class RideSessionCoordinator(
         timestampMs: Long
     ) {
         val bpm = heartRateManager.state.value.currentBpm
+        val freezeZone = checkActiveFreezeZone(latitude, longitude)
+        val imuNow = sensorManager.imuEngine.snapshot(timestampMs)
+        val windowShock = sensorManager.imuEngine.consumeWindowPeakShockG().takeIf { it > 0.1f }
+
         val result = engine.processLocation(
             latitude = latitude,
             longitude = longitude,
@@ -402,9 +509,25 @@ class RideSessionCoordinator(
             bearingDeg = bearingDeg,
             accuracyMeters = accuracyMeters,
             timestampMs = timestampMs,
-            heartRateBpm = bpm
+            heartRateBpm = bpm,
+            roughnessRms = imuNow.roadRoughnessRms.takeIf { it > 0.01f },
+            leanAngleDeg = imuNow.leanAngleDeg,
+            peakShockG = windowShock,
+            isFrozen = freezeZone != null,
+            freezeZoneName = freezeZone?.name,
+            imuIsMoving = imuNow.imuIsMoving,
+            gnssSatellitesUsed = sensorManager.gnssSatellitesUsed
         )
         _telemetry.value = result.state
+
+        if (freezeZone == null && result.state.status == TrackingStatus.RECORDING) {
+            sensorManager.updateFromGpsKinematics(
+                speedKmh = result.state.currentSpeedKmh,
+                bearingDeg = result.state.currentPosition?.bearingDeg ?: 0f,
+                accelMs2 = result.state.currentAccelMs2,
+                nowMs = timestampMs
+            )
+        }
 
         if (!weatherFetchedForRide && result.state.status == TrackingStatus.RECORDING) {
             weatherFetchedForRide = true
@@ -484,7 +607,9 @@ class RideSessionCoordinator(
 
     fun finalizeStop(endVoltage: Double?) {
         val finalState = engine.snapshot()
+        val sensorSummary = engine.getRideSensorSummary()
         val rideId = activeRideId
+        sensorManager.imuEngine.setRecording(false)
         stopSimulationOnly()
         stopServiceOnly()
         tickerJob?.cancel()
@@ -493,6 +618,7 @@ class RideSessionCoordinator(
         pendingPointBuffer.clear()
         _telemetry.value = engine.stopRide()
         activeRideId = null
+        activeFreezeZoneId = null
         committedTrackRowIds.clear()
 
         if (rideId == null) return
@@ -541,17 +667,18 @@ class RideSessionCoordinator(
                     maxHeartRateBpm = finalState.maxHeartRateBpm,
                     endVoltage = endVoltage,
                     consumedWh = batteryRes?.consumedWh,
-                    whPerKm = batteryRes?.whPerKm
+                    whPerKm = batteryRes?.whPerKm,
+                    avgRoughnessRms = sensorSummary.avgRoughnessRms,
+                    maxShockG = sensorSummary.maxShockG,
+                    impactCount = sensorSummary.impactCount,
+                    maxLeanAngleDeg = sensorSummary.maxLeanAngleDeg
                 )
                 repository.updateRide(updated)
 
                 if (profile.webhookUrl.isNotBlank()) {
                     WebhookWorker.enqueue(context, rideId, profile.webhookWifiOnly)
                 }
-
-                launch {
-                    snapRideToRoadsDetailed(rideId)
-                }
+                // Raw GPS is default — smart hybrid road-snapping runs strictly on user request!
             }
 
             _events.tryEmit(SessionEvent.ShowToast("Поездка сохранена"))
@@ -580,12 +707,43 @@ class RideSessionCoordinator(
         }
     }
 
-    fun refreshPreviewWeather(lat: Double, lng: Double) {
+    fun refreshPreviewWeather(
+        lat: Double,
+        lng: Double,
+        manual: Boolean = false,
+        onComplete: ((Boolean) -> Unit)? = null
+    ) {
+        if (weatherFetchInFlight) {
+            onComplete?.invoke(false)
+            return
+        }
+        weatherFetchInFlight = true
         scope.launch {
-            val yandexKey = repository.getProfile().yandexWeatherApiKey
-            val snap = WeatherRepository.fetchWeather(lat, lng, yandexKey) ?: return@launch
-            engine.setWeather(snap)
-            _telemetry.value = engine.snapshot()
+            try {
+                val yandexKey = repository.getProfile().yandexWeatherApiKey
+                val snap = WeatherRepository.fetchWeather(lat, lng, yandexKey)
+                if (snap != null) {
+                    lastWeatherFetchMs = System.currentTimeMillis()
+                    lastWeatherCoords = lat to lng
+                    engine.setWeather(snap)
+                    _telemetry.value = engine.snapshot()
+                    onComplete?.invoke(true)
+                } else {
+                    if (manual) {
+                        _events.tryEmit(SessionEvent.ShowToast("Не удалось обновить погоду — проверьте интернет"))
+                    }
+                    onComplete?.invoke(false)
+                }
+            } finally {
+                weatherFetchInFlight = false
+            }
+        }
+    }
+
+    fun refreshWeatherIfStale(lat: Double, lng: Double) {
+        val now = System.currentTimeMillis()
+        if (lastWeatherFetchMs == 0L || (now - lastWeatherFetchMs) >= WEATHER_RESUME_TTL_MS) {
+            refreshPreviewWeather(lat, lng)
         }
     }
 
@@ -594,6 +752,7 @@ class RideSessionCoordinator(
         val batch = pendingPointBuffer.toList()
         pendingPointBuffer.clear()
         val snap = engine.snapshot()
+        val sensorSummary = engine.getRideSensorSummary()
         scope.launch {
             if (batch.isNotEmpty()) {
                 repository.appendTrackPoints(rideId, batch)
@@ -611,7 +770,11 @@ class RideSessionCoordinator(
                         elevationGainMeters = snap.elevationGainMeters,
                         elevationLossMeters = snap.elevationLossMeters,
                         avgHeartRateBpm = snap.avgHeartRateBpm,
-                        maxHeartRateBpm = snap.maxHeartRateBpm
+                        maxHeartRateBpm = snap.maxHeartRateBpm,
+                        avgRoughnessRms = sensorSummary.avgRoughnessRms,
+                        maxShockG = sensorSummary.maxShockG,
+                        impactCount = sensorSummary.impactCount,
+                        maxLeanAngleDeg = sensorSummary.maxLeanAngleDeg
                     )
                 )
             }
@@ -637,5 +800,11 @@ class RideSessionCoordinator(
             action = RideTrackingService.ACTION_STOP_SERVICE
         }
         context.startService(stopIntent)
+    }
+
+    companion object {
+        private const val WEATHER_TTL_MS = 15L * 60L * 1000L
+        private const val WEATHER_RESUME_TTL_MS = 10L * 60L * 1000L
+        private const val WEATHER_MOVE_METERS = 5_000.0
     }
 }

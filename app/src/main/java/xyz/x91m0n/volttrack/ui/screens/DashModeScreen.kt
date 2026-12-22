@@ -50,6 +50,7 @@ import xyz.x91m0n.volttrack.domain.model.LiveTelemetryState
 import xyz.x91m0n.volttrack.domain.model.TrackingStatus
 import xyz.x91m0n.volttrack.media.NowPlayingState
 import xyz.x91m0n.volttrack.ui.components.DashStyle
+import xyz.x91m0n.volttrack.ui.components.GMeterWidget
 import xyz.x91m0n.volttrack.ui.components.SpeedEffectsOverlay
 import xyz.x91m0n.volttrack.ui.components.SpeedometerDisplay
 import xyz.x91m0n.volttrack.ui.theme.HoldToStopButton
@@ -390,6 +391,7 @@ fun DashModeScreen(
                         onExpand = onMediaExpand
                     )
                     metricsCard()
+                    GMeterWidget(telemetry = telemetry)
                     controlsRow()
                 }
             }

@@ -897,6 +897,81 @@ fun RideDetailSheet(
                     )
                 }
             }
+
+            if (detailedSeries.hasRoughness) {
+                OledCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("КАЧЕСТВО ДОРОГИ (ТРЯСКА, м/с²)", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                            Icon(
+                                Icons.Rounded.OpenInFull,
+                                contentDescription = "Развернуть качество дороги",
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(15.dp).clickable { onOpenExpandedCharts(ExpandedChartTab.ROUGHNESS) }
+                            )
+                        }
+                        MetricAreaChart(
+                            samples = detailedSeries.roughnessRms,
+                            lineColor = Color(0xFFF59E0B),
+                            unitSuffix = "м/с²",
+                            selectedFraction = scrubFraction,
+                            onScrubFractionChange = onScrubFractionChange,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
+            if (detailedSeries.hasLean) {
+                OledCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("КРЕН В ПОВОРОТАХ (°)", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                            Icon(
+                                Icons.Rounded.OpenInFull,
+                                contentDescription = "Развернуть крен",
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(15.dp).clickable { onOpenExpandedCharts(ExpandedChartTab.LEAN) }
+                            )
+                        }
+                        MetricAreaChart(
+                            samples = detailedSeries.leanAngleDeg,
+                            lineColor = Color(0xFF38BDF8),
+                            negativeLineColor = Color(0xFFA78BFA),
+                            bipolarZeroLine = true,
+                            unitSuffix = "°",
+                            selectedFraction = scrubFraction,
+                            onScrubFractionChange = onScrubFractionChange,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+
+        if (ride.impactCount > 0 || (ride.maxShockG != null && ride.maxShockG >= 2.5f)) {
+            OledCard(modifier = Modifier.fillMaxWidth(), borderColor = palette.danger.copy(alpha = 0.6f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("УДАРЫ / ЯМЫ НА ТРЕКЕ", style = VoltTypography.labelMicro.copy(fontWeight = FontWeight.Bold), color = palette.danger)
+                    TnumText(
+                        text = "шт: ${ride.impactCount}${ride.maxShockG?.let { " · пик %.1fG".format(java.util.Locale.US, it) } ?: ""}",
+                        style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold),
+                        color = palette.danger
+                    )
+                }
+            }
         }
 
         if (hrSamples.size >= 2) {
@@ -961,7 +1036,7 @@ fun RideDetailSheet(
                 )
             } else {
                 OledActionButton(
-                    text = if (isSnappingToRoads) "Привязка к дорогам…" else "Привязать к дорогам (OSM/OSRM)",
+                    text = if (isSnappingToRoads) "Умная привязка…" else "Умная привязка к дорогам",
                     icon = Icons.AutoMirrored.Rounded.AltRoute,
                     containerColor = palette.surfaceElevated,
                     contentColor = palette.accent,

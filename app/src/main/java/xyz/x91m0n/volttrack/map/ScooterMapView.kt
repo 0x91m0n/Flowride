@@ -120,6 +120,9 @@ fun ScooterMapView(
     inspectedRideId: Long?,
     inspectedRidePoints: List<LiveTrackPoint>,
     privacyZones: List<MapPrivacyZoneCircle>,
+    freezeZones: List<MapPrivacyZoneCircle> = emptyList(),
+    draftFreezeZone: MapPrivacyZoneCircle? = null,
+    impactPins: List<Pair<Double, Double>> = emptyList(),
     recenterNonce: Int,
     inspectedSheetBottomPaddingPx: Int,
     onUserGestureInterruptFollow: () -> Unit,
@@ -753,6 +756,33 @@ fun ScooterMapView(
         source.setGeoJson(FeatureCollection.fromFeatures(features))
     }
 
+    // Render GPS Freeze Zones (ice-cyan circles for bridge elevators / tunnels)
+    LaunchedEffect(activeStyle, freezeZones, draftFreezeZone) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        val source = style.getSourceAs<GeoJsonSource>(SOURCE_FREEZE_ZONES) ?: return@LaunchedEffect
+        val allZones = if (draftFreezeZone != null) freezeZones + draftFreezeZone else freezeZones
+        val features = allZones.map { zone ->
+            Feature.fromGeometry(buildCirclePolygon(zone.latitude, zone.longitude, zone.radiusMeters))
+        }
+        source.setGeoJson(FeatureCollection.fromFeatures(features))
+    }
+
+    // Render red shock/impact pins on inspected historical rides
+    LaunchedEffect(activeStyle, inspectedRideId, impactPins) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        val source = style.getSourceAs<GeoJsonSource>(SOURCE_IMPACT_PINS) ?: return@LaunchedEffect
+        if (inspectedRideId == null || impactPins.isEmpty()) {
+            source.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+            return@LaunchedEffect
+        }
+        val features = impactPins.map { (lat, lng) ->
+            Feature.fromGeometry(Point.fromLngLat(lng, lat))
+        }
+        source.setGeoJson(FeatureCollection.fromFeatures(features))
+    }
+
     // Render track (either inspected historical ride or active live track)
     val pointsToDraw = if (inspectedRideId != null) inspectedRidePoints else activeTrackPoints
     LaunchedEffect(activeStyle, pointsToDraw) {
@@ -1078,6 +1108,44 @@ private fun setupStyleLayers(style: Style, accentColorInt: Int, isLightStyle: Bo
                 lineColor(accentColorInt),
                 lineOpacity(0.45f),
                 lineWidth(1.5f)
+            )
+        )
+    }
+
+    // 1a. GPS Freeze zones layer (ice-cyan, distinct from privacy zones)
+    if (style.getSource(SOURCE_FREEZE_ZONES) == null) {
+        style.addSource(GeoJsonSource(SOURCE_FREEZE_ZONES))
+    }
+    if (style.getLayer(LAYER_FREEZE_FILL) == null) {
+        style.addLayer(
+            FillLayer(LAYER_FREEZE_FILL, SOURCE_FREEZE_ZONES).withProperties(
+                fillColor(Color.parseColor("#38BDF8")),
+                fillOpacity(0.14f)
+            )
+        )
+    }
+    if (style.getLayer(LAYER_FREEZE_OUTLINE) == null) {
+        style.addLayer(
+            LineLayer(LAYER_FREEZE_OUTLINE, SOURCE_FREEZE_ZONES).withProperties(
+                lineColor(Color.parseColor("#38BDF8")),
+                lineOpacity(0.75f),
+                lineWidth(2.0f),
+                lineDasharray(arrayOf(2.0f, 1.5f))
+            )
+        )
+    }
+
+    // 1a2. Road impact / shock markers for inspected rides
+    if (style.getSource(SOURCE_IMPACT_PINS) == null) {
+        style.addSource(GeoJsonSource(SOURCE_IMPACT_PINS))
+    }
+    if (style.getLayer(LAYER_IMPACT_PINS) == null) {
+        style.addLayer(
+            CircleLayer(LAYER_IMPACT_PINS, SOURCE_IMPACT_PINS).withProperties(
+                circleRadius(6.5f),
+                circleColor(Color.parseColor("#EF4444")),
+                circleStrokeColor(Color.WHITE),
+                circleStrokeWidth(2.0f)
             )
         )
     }
@@ -1470,6 +1538,13 @@ private const val LAYER_TRAFFIC_RASTER = "volt-traffic-raster-layer"
 private const val SOURCE_PRIVACY_ZONES = "volt-privacy-source"
 private const val LAYER_PRIVACY_FILL = "volt-privacy-fill"
 private const val LAYER_PRIVACY_OUTLINE = "volt-privacy-outline"
+
+private const val SOURCE_FREEZE_ZONES = "volt-freeze-zones-source"
+private const val LAYER_FREEZE_FILL = "volt-freeze-fill"
+private const val LAYER_FREEZE_OUTLINE = "volt-freeze-outline"
+
+private const val SOURCE_IMPACT_PINS = "volt-impact-pins-source"
+private const val LAYER_IMPACT_PINS = "volt-impact-pins-layer"
 
 private const val SOURCE_HEATMAP = "volt-heatmap-source"
 private const val LAYER_HEATMAP_GLOW = "volt-heatmap-glow"
