@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -52,13 +53,16 @@ import java.util.Locale
 @Composable
 fun MaintenanceTabContent(
     totalOdometerKm: Double,
+    initialOdometerKm: Double = 0.0,
     items: List<MaintenanceItemEntity>,
+    onUpdateTotalOdometerKm: (Double) -> Unit = {},
     onMarkDone: (MaintenanceItemEntity) -> Unit,
     onAddItem: (name: String, intervalKm: Double) -> Unit,
     onDeleteItem: (MaintenanceItemEntity) -> Unit
 ) {
     val palette = LocalVoltPalette.current
     var showAddDialog by remember { mutableStateOf(false) }
+    var showOdoDialog by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Odometer header card
@@ -70,13 +74,18 @@ fun MaintenanceTabContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                MetricColumn(
-                    label = "Общий одометр",
-                    value = String.format(Locale.US, "%.1f", totalOdometerKm),
-                    unit = "км",
-                    valueStyle = VoltTypography.heroMetric.copy(fontSize = 28.sp),
-                    valueColor = palette.accent
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MetricColumn(
+                        label = "Общий одометр",
+                        value = String.format(Locale.US, "%.1f", totalOdometerKm),
+                        unit = "км",
+                        valueStyle = VoltTypography.heroMetric.copy(fontSize = 28.sp),
+                        valueColor = palette.accent
+                    )
+                    IconButton(onClick = { showOdoDialog = true }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Edit, "Задать пробег самоката", tint = palette.accent, modifier = Modifier.size(18.dp))
+                    }
+                }
                 OledActionButton(
                     text = "Добавить",
                     icon = Icons.Rounded.Add,
@@ -204,6 +213,76 @@ fun MaintenanceTabContent(
             },
             onDismiss = { showAddDialog = false }
         )
+    }
+
+    if (showOdoDialog) {
+        val recordedKm = (totalOdometerKm - initialOdometerKm).coerceAtLeast(0.0)
+        EditOdometerDialog(
+            currentTotalKm = totalOdometerKm,
+            recordedKm = recordedKm,
+            onConfirm = { target ->
+                onUpdateTotalOdometerKm(target)
+                showOdoDialog = false
+            },
+            onDismiss = { showOdoDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun EditOdometerDialog(
+    currentTotalKm: Double,
+    recordedKm: Double,
+    onConfirm: (Double) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalVoltPalette.current
+    var odoStr by remember { mutableStateOf(String.format(Locale.US, "%.1f", currentTotalKm)) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        OledCard(shape = RoundedCornerShape(20.dp)) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Одометр самоката", style = VoltMaterialTypography.titleLarge, color = palette.textPrimary)
+                Text(
+                    text = String.format(Locale.US, "Введите реальный пробег с дисплея самоката. В Flowride записано: %.1f км (базовый пробег скорректируется автоматически).", recordedKm),
+                    style = VoltTypography.labelMicro,
+                    color = palette.textSecondary
+                )
+                OutlinedTextField(
+                    value = odoStr,
+                    onValueChange = { odoStr = it },
+                    label = { Text("Пробег на дисплее, км") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = palette.border
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OledActionButton(
+                        text = "Отмена",
+                        containerColor = palette.surfaceElevated,
+                        contentColor = palette.textSecondary,
+                        borderColor = palette.border,
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OledActionButton(
+                        text = "Сохранить",
+                        onClick = {
+                            val valKm = odoStr.replace(',', '.').toDoubleOrNull()
+                            if (valKm != null && valKm >= 0.0) onConfirm(valKm)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
     }
 }
 

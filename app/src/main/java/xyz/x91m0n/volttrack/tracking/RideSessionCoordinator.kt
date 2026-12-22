@@ -83,6 +83,7 @@ class RideSessionCoordinator(
     private var activeFreezeZoneId: Long? = null
     private var lastRealFix: Location? = null
     private var previewUpdatesActive = false
+    private var isForegroundUiActive = false
     private val pendingPointBuffer = mutableListOf<LiveTrackPoint>()
     private val committedTrackRowIds = mutableMapOf<String, Long>()
     private var tickerJob: Job? = null
@@ -106,6 +107,7 @@ class RideSessionCoordinator(
                 engine.configureAutoPause(profile.autoPauseEnabled, profile.autoPauseDelaySec)
                 mediaMonitor.setMinListenSeconds(profile.minTrackListenSec)
                 sensorManager.setMountMode(profile.phoneMountMode)
+                sensorManager.imuEngine.setCalibrationScale(profile.roughnessCalibrationScale)
             }
         }
 
@@ -188,6 +190,8 @@ class RideSessionCoordinator(
 
     @SuppressLint("MissingPermission")
     fun startForegroundLocationPreview() {
+        isForegroundUiActive = true
+        mediaMonitor.setActiveMonitoring(true)
         sensorManager.start()
         if (!hasAnyLocationPermission()) return
         if (previewUpdatesActive) return
@@ -215,12 +219,14 @@ class RideSessionCoordinator(
     }
 
     fun stopForegroundLocationPreview() {
+        isForegroundUiActive = false
         if (previewUpdatesActive) {
             previewFusedClient.removeLocationUpdates(previewCallback)
             previewUpdatesActive = false
         }
         if (_telemetry.value.status == TrackingStatus.IDLE) {
             sensorManager.stop()
+            mediaMonitor.setActiveMonitoring(false)
         }
     }
 
@@ -272,6 +278,7 @@ class RideSessionCoordinator(
         pendingPointBuffer.clear()
         committedTrackRowIds.clear()
         activeFreezeZoneId = null
+        mediaMonitor.setActiveMonitoring(true)
         sensorManager.start()
         sensorManager.imuEngine.resetRideMetrics()
         sensorManager.imuEngine.setRecording(true)
@@ -389,6 +396,7 @@ class RideSessionCoordinator(
         pendingPointBuffer.clear()
         committedTrackRowIds.clear()
         activeFreezeZoneId = null
+        mediaMonitor.setActiveMonitoring(true)
         sensorManager.start()
         sensorManager.imuEngine.resetRideMetrics()
         sensorManager.imuEngine.setRecording(true)
@@ -613,6 +621,10 @@ class RideSessionCoordinator(
         stopSimulationOnly()
         stopServiceOnly()
         tickerJob?.cancel()
+        if (!isForegroundUiActive) {
+            sensorManager.stop()
+            mediaMonitor.setActiveMonitoring(false)
+        }
 
         val pointsToFlush = pendingPointBuffer.toList()
         pendingPointBuffer.clear()

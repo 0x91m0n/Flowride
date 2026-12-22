@@ -117,16 +117,28 @@ class RideTrackingService : LifecycleService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        if (intent == null && coordinator.telemetry.value.status == TrackingStatus.IDLE) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_START_SERVICE -> startForegroundTracking()
             ACTION_PAUSE_RESUME -> coordinator.togglePauseResume()
             ACTION_STOP_FROM_NOTIF -> {
                 coordinator.finalizeStop(endVoltage = null)
                 stopForegroundAndSelf()
+                return START_NOT_STICKY
             }
-            ACTION_STOP_SERVICE -> stopForegroundAndSelf()
+            ACTION_STOP_SERVICE -> {
+                stopForegroundAndSelf()
+                return START_NOT_STICKY
+            }
         }
-        return START_STICKY
+        return if (coordinator.telemetry.value.status != TrackingStatus.IDLE || locationUpdatesActive) {
+            START_STICKY
+        } else {
+            START_NOT_STICKY
+        }
     }
 
     private fun handleLocationSample(loc: Location, fromFused: Boolean) {

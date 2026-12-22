@@ -503,6 +503,7 @@ fun RideDetailSheet(
     onSharePngCard: () -> Unit,
     onStartReplay: () -> Unit = {},
     onStartTrackEdit: () -> Unit = {},
+    onOpenSuspensionCalibration: () -> Unit = {},
     onOpenExpandedCharts: (ExpandedChartTab) -> Unit = {},
     onClose: () -> Unit,
     onExportGpx: () -> Unit,
@@ -921,6 +922,15 @@ fun RideDetailSheet(
                             selectedFraction = scrubFraction,
                             onScrubFractionChange = onScrubFractionChange,
                             modifier = Modifier.fillMaxWidth()
+                        )
+                        OledActionButton(
+                            text = "Калибровать подвеску по этой поездке",
+                            containerColor = palette.surfaceElevated,
+                            contentColor = palette.warning,
+                            borderColor = palette.warning.copy(alpha = 0.55f),
+                            onClick = onOpenSuspensionCalibration,
+                            modifier = Modifier.fillMaxWidth(),
+                            minHeight = 36.dp
                         )
                     }
                 }

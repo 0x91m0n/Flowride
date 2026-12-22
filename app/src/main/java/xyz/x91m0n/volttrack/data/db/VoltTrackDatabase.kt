@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
         FreezeZoneEntity::class,
         RideTrackPlayEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = true
 )
 abstract class VoltTrackDatabase : RoomDatabase() {
@@ -168,6 +168,17 @@ abstract class VoltTrackDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE scooter_profile ADD COLUMN roughnessCalibrationScale REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE scooter_profile ADD COLUMN roughnessCalibrated INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE scooter_profile ADD COLUMN heatmapStyleMode TEXT NOT NULL DEFAULT 'thermal'")
+                db.execSQL("ALTER TABLE scooter_profile ADD COLUMN graphicsPresetId TEXT NOT NULL DEFAULT 'balanced'")
+                db.execSQL("ALTER TABLE scooter_profile ADD COLUMN buildings3dMinZoom REAL NOT NULL DEFAULT 13.5")
+                db.execSQL("ALTER TABLE scooter_profile ADD COLUMN showHouseNumbers INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         @Volatile
         private var INSTANCE: VoltTrackDatabase? = null
 
@@ -188,7 +199,8 @@ abstract class VoltTrackDatabase : RoomDatabase() {
                         MIGRATION_7_8,
                         MIGRATION_8_9,
                         MIGRATION_9_10,
-                        MIGRATION_10_11
+                        MIGRATION_10_11,
+                        MIGRATION_11_12
                     )
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {

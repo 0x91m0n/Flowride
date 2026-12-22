@@ -28,6 +28,7 @@ class ScooterImuEngine {
     private val gConst = 9.80665f
 
     private var mountMode: String = "pocket"
+    private var calibrationScale: Float = 1.0f
     private var gx = 0f
     private var gy = 0f
     private var gz = 1f
@@ -69,6 +70,12 @@ class ScooterImuEngine {
     fun setMountMode(mode: String) {
         mountMode = if (mode == "mount") "mount" else "pocket"
     }
+
+    fun setCalibrationScale(scale: Float) {
+        calibrationScale = scale.coerceIn(0.45f, 3.0f)
+    }
+
+    fun getCalibrationScale(): Float = calibrationScale
 
     fun getMountMode(): String = mountMode
 
@@ -151,7 +158,7 @@ class ScooterImuEngine {
             s / vertSqWindow.size
         } else 0f
         val pocketFactor = if (mountMode == "pocket") 1.25f else 1.0f
-        roughnessRms = sqrt(vertMean) * pocketFactor
+        roughnessRms = sqrt(vertMean) * pocketFactor * calibrationScale
 
         // 2. Orientation-independent 3D motion energy (5s rolling window for Anti-Spoof Guard)
         val magSq = ax * ax + ay * ay + az * az

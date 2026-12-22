@@ -126,7 +126,13 @@ data class ScooterProfileEntity(
     val enableFestiveSnow: Boolean = true,
     val webhookUrl: String = "",
     val webhookWifiOnly: Boolean = true,
-    val phoneMountMode: String = "pocket"
+    val phoneMountMode: String = "pocket",
+    val roughnessCalibrationScale: Float = 1.0f,
+    val roughnessCalibrated: Boolean = false,
+    val heatmapStyleMode: String = "thermal",
+    val graphicsPresetId: String = "balanced",
+    val buildings3dMinZoom: Float = 13.5f,
+    val showHouseNumbers: Boolean = true
 )
 
 @Entity(

@@ -130,6 +130,7 @@ fun ScooterMapView(
     modifier: Modifier = Modifier,
     draftPrivacyZone: MapPrivacyZoneCircle? = null,
     showHeatmap: Boolean = false,
+    heatmapStyleMode: String = "thermal",
     heatmapTracks: List<List<LiveTrackPoint>> = emptyList(),
     gpxGuidePoints: List<Pair<Double, Double>> = emptyList(),
     navRoutePoints: List<Pair<Double, Double>> = emptyList(),
@@ -149,6 +150,8 @@ fun ScooterMapView(
     inspectedFocusPoint: LiveTrackPoint? = null,
     focusCameraNonce: Int = 0,
     enable3dBuildings: Boolean = true,
+    buildings3dMinZoom: Float = 13.5f,
+    showHouseNumbers: Boolean = true,
     is3dTiltActive: Boolean = false,
     showTrafficLayer: Boolean = false,
     tilt3dNonce: Int = 0,
@@ -504,13 +507,21 @@ fun ScooterMapView(
         )
     }
 
-    // Toggle 3D extruded buildings visibility
-    LaunchedEffect(activeStyle, enable3dBuildings) {
+    // Toggle 3D extruded buildings visibility + user-tunable minZoom threshold + house numbers
+    LaunchedEffect(activeStyle, enable3dBuildings, buildings3dMinZoom, showHouseNumbers) {
         val style = activeStyle ?: return@LaunchedEffect
         if (!style.isFullyLoaded) return@LaunchedEffect
-        style.getLayerAs<FillExtrusionLayer>(LAYER_3D_BUILDINGS)?.setProperties(
-            visibility(if (enable3dBuildings) Property.VISIBLE else Property.NONE)
-        )
+        style.getLayerAs<FillExtrusionLayer>(LAYER_3D_BUILDINGS)?.let { layer ->
+            layer.minZoom = buildings3dMinZoom.coerceIn(11.0f, 16.0f)
+            layer.setProperties(visibility(if (enable3dBuildings) Property.VISIBLE else Property.NONE))
+        }
+        val houseVis = if (showHouseNumbers) Property.VISIBLE else Property.NONE
+        style.layers.forEach { layer ->
+            val idLower = layer.id.lowercase()
+            if (layer is SymbolLayer && (layer.id == LAYER_HOUSENUMBERS || idLower.contains("housenum") || idLower.contains("house_num"))) {
+                layer.setProperties(visibility(houseVis))
+            }
+        }
     }
 
     // Animate camera tilt when user taps the 1-tap 2D/3D toggle button
@@ -542,20 +553,60 @@ fun ScooterMapView(
         )
     }
 
-    // Personal Heatmap layer
-    LaunchedEffect(activeStyle, showHeatmap, heatmapTracks) {
+    // Personal Heatmap layer (thermal visit-frequency tiers OR classic single-accent)
+    LaunchedEffect(activeStyle, showHeatmap, heatmapStyleMode, heatmapTracks, accentColorInt) {
         val style = activeStyle ?: return@LaunchedEffect
         if (!style.isFullyLoaded) return@LaunchedEffect
         val source = style.getSourceAs<GeoJsonSource>(SOURCE_HEATMAP) ?: return@LaunchedEffect
+        val glowLayer = style.getLayerAs<LineLayer>(LAYER_HEATMAP_GLOW)
+        val coreLayer = style.getLayerAs<LineLayer>(LAYER_HEATMAP_CORE)
         if (!showHeatmap || heatmapTracks.isEmpty()) {
             source.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
             return@LaunchedEffect
         }
-        val features = heatmapTracks.mapNotNull { track ->
-            if (track.size < 2) null
-            else Feature.fromGeometry(LineString.fromLngLats(track.map { Point.fromLngLat(it.longitude, it.latitude) }))
+        if (heatmapStyleMode == "classic") {
+            val features = heatmapTracks.mapNotNull { track ->
+                if (track.size < 2) null
+                else Feature.fromGeometry(LineString.fromLngLats(track.map { Point.fromLngLat(it.longitude, it.latitude) }))
+            }
+            source.setGeoJson(FeatureCollection.fromFeatures(features))
+            glowLayer?.setProperties(lineColor(accentColorInt), lineWidth(9f), lineOpacity(0.14f))
+            coreLayer?.setProperties(lineColor(accentColorInt), lineWidth(2.6f), lineOpacity(0.55f))
+        } else {
+            val tiered = HeatmapFrequencyBuilder.build(heatmapTracks)
+            val features = tiered.map { seg ->
+                Feature.fromGeometry(
+                    LineString.fromLngLats(seg.coords.map { (lat, lng) -> Point.fromLngLat(lng, lat) })
+                ).apply { addNumberProperty("tier", seg.tier) }
+            }
+            source.setGeoJson(FeatureCollection.fromFeatures(features))
+            val colorExpr = Expression.match(
+                Expression.get("tier"),
+                Expression.color(Color.parseColor("#38BDF8")),
+                Expression.stop(1, Expression.color(Color.parseColor("#38BDF8"))),
+                Expression.stop(2, Expression.color(Color.parseColor("#22C55E"))),
+                Expression.stop(3, Expression.color(Color.parseColor("#F59E0B"))),
+                Expression.stop(4, Expression.color(Color.parseColor("#F43F5E")))
+            )
+            val coreWidthExpr = Expression.match(
+                Expression.get("tier"),
+                Expression.literal(2.4f),
+                Expression.stop(1, Expression.literal(2.4f)),
+                Expression.stop(2, Expression.literal(3.2f)),
+                Expression.stop(3, Expression.literal(4.0f)),
+                Expression.stop(4, Expression.literal(5.0f))
+            )
+            val glowWidthExpr = Expression.match(
+                Expression.get("tier"),
+                Expression.literal(7f),
+                Expression.stop(1, Expression.literal(7f)),
+                Expression.stop(2, Expression.literal(9.5f)),
+                Expression.stop(3, Expression.literal(12.5f)),
+                Expression.stop(4, Expression.literal(16f))
+            )
+            glowLayer?.setProperties(lineColor(colorExpr), lineWidth(glowWidthExpr), lineOpacity(0.24f))
+            coreLayer?.setProperties(lineColor(colorExpr), lineWidth(coreWidthExpr), lineOpacity(0.82f))
         }
-        source.setGeoJson(FeatureCollection.fromFeatures(features))
     }
 
     // GPX Guide overlay

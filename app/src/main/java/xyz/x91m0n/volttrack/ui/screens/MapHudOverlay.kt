@@ -127,6 +127,7 @@ fun MapHudOverlay(
     compactPinnedHud: Boolean,
     menuExpanded: Boolean,
     showHeatmap: Boolean,
+    heatmapStyleMode: String = "thermal",
     enable3dBuildings: Boolean,
     is3dTiltActive: Boolean,
     showTrafficLayer: Boolean,
@@ -152,6 +153,7 @@ fun MapHudOverlay(
     onCycleCameraMode: () -> Unit,
     onRecenter: () -> Unit,
     onToggleHeatmap: () -> Unit,
+    onToggleHeatmapStyleMode: () -> Unit = {},
     onToggle3dBuildings: () -> Unit,
     onToggle3dTilt: () -> Unit,
     onToggleTrafficLayer: () -> Unit,
@@ -1002,6 +1004,27 @@ fun MapHudOverlay(
                         onTogglePin = { onTogglePinHudAction(HudAction.NAVIGATOR) },
                         modifier = Modifier.weight(1f)
                     )
+                }
+
+                if (showHeatmap) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.background)
+                            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                            .clickable(onClick = onToggleHeatmapStyleMode)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Вид теплокарты", style = VoltTypography.compactMetric, color = palette.textSecondary)
+                        Text(
+                            text = if (heatmapStyleMode == "classic") "Классика (1 цвет)" else "Частота (4 цвета)",
+                            style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold),
+                            color = palette.accent
+                        )
+                    }
                 }
 
                 if (showSeasonalWrappedPill) {

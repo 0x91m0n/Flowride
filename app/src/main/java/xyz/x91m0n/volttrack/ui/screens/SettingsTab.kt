@@ -99,11 +99,13 @@ import xyz.x91m0n.volttrack.ble.HrConnectionState
 import xyz.x91m0n.volttrack.data.db.FreezeZoneEntity
 import xyz.x91m0n.volttrack.data.db.PrivacyZoneEntity
 import xyz.x91m0n.volttrack.data.db.ScooterProfileEntity
+import xyz.x91m0n.volttrack.domain.GraphicsPreset
 import xyz.x91m0n.volttrack.map.MapStyleOption
 import xyz.x91m0n.volttrack.map.OfflineMapUiState
 import xyz.x91m0n.volttrack.map.RiderMarkerStyle
 import xyz.x91m0n.volttrack.network.GitHubReleaseInfo
 import xyz.x91m0n.volttrack.tracking.RideControlReceiver
+import xyz.x91m0n.volttrack.ui.FeatureBadgeTracker
 import xyz.x91m0n.volttrack.ui.components.DashStyle
 import xyz.x91m0n.volttrack.ui.theme.AppThemePreset
 import xyz.x91m0n.volttrack.ui.theme.LocalVoltPalette
@@ -117,7 +119,7 @@ import java.util.Locale
 
 private enum class SettingsSection(val id: String, val searchBlob: String) {
     APPEARANCE("appearance", "тема оформление цвет снег новый год батарея экран компактные иконки закреплённые кнопки"),
-    MAP("map", "карта стиль день ночь 3d здания пробки яндекс mapkit osm офлайн район город"),
+    MAP("map", "карта стиль день ночь 3d здания пробки яндекс mapkit osm офлайн район город пресеты графика эконом ультра оптимизация теплокарта частота номера домов"),
     MARKER_DASH("marker_dash", "указатель курсор точка фото приборка спидометр скорость лимит драг замер разгон эффекты фара стоп сигнал пульсация датчики imu акселерометр карман руль калибровка крен g-метр"),
     WEATHER_MUSIC("weather_music", "погода яндекс open-meteo снег музыка плеер скипы приватные зоны заморозка лифт мост тоннель обрезка gpx"),
     BATTERY_PERMS("battery_perms", "батарея вольтаж одометр пробег ёмкость банки автопауза светофор разрешения права геолокация фон физическая активность движение"),
@@ -146,6 +148,8 @@ fun SettingsTabContent(
     availableUpdate: GitHubReleaseInfo? = null,
     updateDownloadProgress: Int? = null,
     updateStatusText: String? = null,
+    seenFeatureIds: Set<String> = emptySet(),
+    totalOdometerKm: Double = 0.0,
     onSelectMapStyle: (MapStyleOption) -> Unit,
     onToggleAutoMapDayNight: (Boolean) -> Unit,
     onSelectDayMapStyle: (MapStyleOption) -> Unit,
@@ -194,6 +198,13 @@ fun SettingsTabContent(
     onDeleteFreezeZone: (FreezeZoneEntity) -> Unit = {},
     onSetPhoneMountMode: (String) -> Unit = {},
     onCalibratePhoneMount: () -> Unit = {},
+    onApplyGraphicsPreset: (GraphicsPreset) -> Unit = {},
+    onSetBuildings3dMinZoom: (Float) -> Unit = {},
+    onToggleShowHouseNumbers: (Boolean) -> Unit = {},
+    onSetHeatmapStyleMode: (String) -> Unit = {},
+    onResetSuspensionCalibration: () -> Unit = {},
+    onSetCurrentTotalOdometerKm: (Double) -> Unit = {},
+    onMarkFeatureSeen: (String) -> Unit = {},
     onToggleAutoUpdate: (Boolean) -> Unit = {},
     onCheckUpdatesNow: () -> Unit = {},
     onDownloadAndInstallUpdate: () -> Unit = {},
@@ -252,6 +263,12 @@ fun SettingsTabContent(
     val activeMarker = RiderMarkerStyle.fromId(profile.riderMarkerStyleId)
     val activeDash = DashStyle.fromId(profile.dashStyleId)
     val isOsmEngine = profile.mapEngineId != "yandex"
+    val isNew: (String) -> Boolean = { id -> id !in seenFeatureIds }
+    val hasNewInMap = isNew(FeatureBadgeTracker.GRAPHICS_PRESETS) || isNew(FeatureBadgeTracker.HEATMAP_THERMAL)
+    val hasNewInMarker = isNew(FeatureBadgeTracker.IMU_MOUNT_MODE) || isNew(FeatureBadgeTracker.SUSPENSION_CALIBRATION)
+    val hasNewInWeather = isNew(FeatureBadgeTracker.FREEZE_ZONES)
+    val hasNewInBattery = isNew(FeatureBadgeTracker.ODOMETER_SYNC)
+    var currentOdoStr by remember(totalOdometerKm) { mutableStateOf(String.format(Locale.US, "%.1f", totalOdometerKm)) }
 
     Column(
         modifier = Modifier
@@ -349,6 +366,7 @@ fun SettingsTabContent(
                 title = "Карта, 3D и пробки",
                 subtitle = "$engineSummary · $styleSummary · ${if (profile.showTrafficLayer) "пробки вкл." else "пробки выкл."}",
                 expanded = isOpen(SettingsSection.MAP),
+                hasNew = hasNewInMap,
                 onToggle = { toggle(SettingsSection.MAP) }
             ) {
                 Text("ДВИЖОК КАРТЫ И ЖИВЫЕ ПРОБКИ", style = VoltTypography.labelMicro, color = palette.textSecondary)
@@ -464,6 +482,63 @@ fun SettingsTabContent(
                 ToggleRow("Слой пробок (при наличии сети)", profile.showTrafficLayer, onToggleTrafficLayer)
 
                 HorizontalDivider(thickness = 1.dp, color = palette.border)
+                SectionLabelWithNew("ПРЕСЕТЫ ГРАФИКИ И ОПТИМИЗАЦИЯ 3D", isNew(FeatureBadgeTracker.GRAPHICS_PRESETS))
+                val activeGfx = GraphicsPreset.fromId(profile.graphicsPresetId)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(GraphicsPreset.POTATO, GraphicsPreset.BALANCED, GraphicsPreset.ULTRA).forEach { preset ->
+                        val selected = preset == activeGfx
+                        OledActionButton(
+                            text = preset.label,
+                            containerColor = if (selected) palette.accent else palette.surfaceElevated,
+                            contentColor = if (selected) palette.onAccent else palette.textPrimary,
+                            borderColor = if (selected) palette.accent else palette.border,
+                            onClick = { onApplyGraphicsPreset(preset) },
+                            modifier = Modifier.weight(1f),
+                            minHeight = 36.dp
+                        )
+                    }
+                }
+                Text(activeGfx.subtitle, style = VoltTypography.labelMicro, color = palette.textSecondary)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Порог 3D-зданий (зум):", style = VoltMaterialTypography.bodyMedium, color = palette.textPrimary)
+                    TnumText(String.format(Locale.US, "%.1fx", profile.buildings3dMinZoom), VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold), color = palette.accent)
+                }
+                Slider(
+                    value = profile.buildings3dMinZoom.coerceIn(11.0f, 16.0f),
+                    onValueChange = { onSetBuildings3dMinZoom((it * 2f).toInt() / 2f) },
+                    valueRange = 11.0f..16.0f,
+                    steps = 9,
+                    colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+                )
+                Text("Меньше — 3D видно издалека (красивее). Больше — выше FPS на слабом телефоне.", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                ToggleRow("Показывать номера домов", profile.showHouseNumbers, onToggleShowHouseNumbers)
+
+                HorizontalDivider(thickness = 1.dp, color = palette.border)
+                SectionLabelWithNew("СТИЛЬ ТЕПЛОКАРТЫ (ЧАСТОТА ПОЕЗДОК)", isNew(FeatureBadgeTracker.HEATMAP_THERMAL))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val isThermal = profile.heatmapStyleMode != "classic"
+                    OledActionButton(
+                        text = "Частота (цвета)",
+                        containerColor = if (isThermal) palette.accent else palette.surfaceElevated,
+                        contentColor = if (isThermal) palette.onAccent else palette.textPrimary,
+                        borderColor = if (isThermal) palette.accent else palette.border,
+                        onClick = { onSetHeatmapStyleMode("thermal") },
+                        modifier = Modifier.weight(1f),
+                        minHeight = 36.dp
+                    )
+                    OledActionButton(
+                        text = "Классика (1 цвет)",
+                        containerColor = if (!isThermal) palette.accent else palette.surfaceElevated,
+                        contentColor = if (!isThermal) palette.onAccent else palette.textPrimary,
+                        borderColor = if (!isThermal) palette.accent else palette.border,
+                        onClick = { onSetHeatmapStyleMode("classic") },
+                        modifier = Modifier.weight(1f),
+                        minHeight = 36.dp
+                    )
+                }
+                Text("1 заезд — голубой, 2–3 — зелёный, 4–7 — янтарь, 8+ — ярко-малиновый.", style = VoltTypography.labelMicro, color = palette.textSecondary)
+
+                HorizontalDivider(thickness = 1.dp, color = palette.border)
                 Text("ОФЛАЙН-КАРТЫ (ВЕКТОР OSM)", style = VoltTypography.labelMicro, color = palette.textSecondary)
                 Text(
                     text = "Вокруг (${String.format(Locale.US, "%.3f, %.3f", mapCenterLat, mapCenterLng)})",
@@ -541,6 +616,7 @@ fun SettingsTabContent(
                 title = "Указатель, приборка и драг",
                 subtitle = "${activeMarker.label} · ${activeDash.label} · до ${profile.dashMaxSpeedKmh.toInt()} км/ч",
                 expanded = isOpen(SettingsSection.MARKER_DASH),
+                hasNew = hasNewInMarker,
                 onToggle = { toggle(SettingsSection.MARKER_DASH) }
             ) {
                 Text("УКАЗАТЕЛЬ ПОЗИЦИИ", style = VoltTypography.labelMicro, color = palette.textSecondary)
@@ -620,7 +696,7 @@ fun SettingsTabContent(
                 )
 
                 HorizontalDivider(thickness = 1.dp, color = palette.border)
-                Text("ДАТЧИКИ (IMU / КРЕН / ПОКРЫТИЕ)", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                SectionLabelWithNew("ДАТЧИКИ (IMU / КРЕН / ПОКРЫТИЕ)", isNew(FeatureBadgeTracker.IMU_MOUNT_MODE) || isNew(FeatureBadgeTracker.SUSPENSION_CALIBRATION))
                 Text(
                     text = "В режиме «В кармане» тряска и удары определяются по 3D-вектору гравитации, а крен и боковые G считаются по траектории GPS.",
                     style = VoltTypography.labelMicro,
@@ -633,7 +709,10 @@ fun SettingsTabContent(
                         containerColor = if (isPocket) palette.accent else palette.surfaceElevated,
                         contentColor = if (isPocket) palette.onAccent else palette.textPrimary,
                         borderColor = if (isPocket) palette.accent else palette.border,
-                        onClick = { onSetPhoneMountMode("pocket") },
+                        onClick = {
+                            onMarkFeatureSeen(FeatureBadgeTracker.IMU_MOUNT_MODE)
+                            onSetPhoneMountMode("pocket")
+                        },
                         modifier = Modifier.weight(1f),
                         minHeight = 38.dp
                     )
@@ -642,7 +721,10 @@ fun SettingsTabContent(
                         containerColor = if (!isPocket) palette.accent else palette.surfaceElevated,
                         contentColor = if (!isPocket) palette.onAccent else palette.textPrimary,
                         borderColor = if (!isPocket) palette.accent else palette.border,
-                        onClick = { onSetPhoneMountMode("mount") },
+                        onClick = {
+                            onMarkFeatureSeen(FeatureBadgeTracker.IMU_MOUNT_MODE)
+                            onSetPhoneMountMode("mount")
+                        },
                         modifier = Modifier.weight(1f),
                         minHeight = 38.dp
                     )
@@ -653,9 +735,32 @@ fun SettingsTabContent(
                         containerColor = palette.surfaceElevated,
                         contentColor = palette.accent,
                         borderColor = palette.accent.copy(alpha = 0.55f),
-                        onClick = onCalibratePhoneMount,
+                        onClick = {
+                            onMarkFeatureSeen(FeatureBadgeTracker.IMU_MOUNT_MODE)
+                            onCalibratePhoneMount()
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         minHeight = 38.dp
+                    )
+                }
+                Text(
+                    text = if (profile.roughnessCalibrated) {
+                        String.format(Locale.US, "Подвеска откалибрована: %.2fx", profile.roughnessCalibrationScale)
+                    } else {
+                        "Подвеска: стандарт (1.00x). Для точной оценки откройте любую поездку → «Калибровать подвеску»."
+                    },
+                    style = VoltTypography.labelMicro,
+                    color = if (profile.roughnessCalibrated) palette.accent else palette.textSecondary
+                )
+                if (profile.roughnessCalibrated) {
+                    OledActionButton(
+                        text = "Сбросить калибровку подвески (1.0x)",
+                        containerColor = palette.surfaceElevated,
+                        contentColor = palette.textSecondary,
+                        borderColor = palette.border,
+                        onClick = onResetSuspensionCalibration,
+                        modifier = Modifier.fillMaxWidth(),
+                        minHeight = 36.dp
                     )
                 }
 
@@ -680,6 +785,7 @@ fun SettingsTabContent(
                 title = "Погода, музыка и приватность",
                 subtitle = "${if (profile.yandexWeatherApiKey.isNotBlank()) "Яндекс + Open-Meteo" else "Open-Meteo"} · зон: ${privacyZones.size}",
                 expanded = isOpen(SettingsSection.WEATHER_MUSIC),
+                hasNew = hasNewInWeather,
                 onToggle = { toggle(SettingsSection.WEATHER_MUSIC) }
             ) {
                 Text("ИСТОЧНИК ПОГОДЫ", style = VoltTypography.labelMicro, color = palette.textSecondary)
@@ -780,7 +886,7 @@ fun SettingsTabContent(
                 }
 
                 HorizontalDivider(thickness = 1.dp, color = palette.border)
-                Text("ТОЧКИ ЗАМОРОЗКИ GPS (ЛИФТ / МОСТ / ТОННЕЛЬ)", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                SectionLabelWithNew("ТОЧКИ ЗАМОРОЗКИ GPS (ЛИФТ / МОСТ / ТОННЕЛЬ)", isNew(FeatureBadgeTracker.FREEZE_ZONES))
                 Text(
                     text = "Внутри зоны трек и дистанция встают на мягкую паузу (20–150 м), чтобы подъём в лифте не ломал маршрут.",
                     style = VoltTypography.labelMicro,
@@ -792,7 +898,10 @@ fun SettingsTabContent(
                     containerColor = palette.surfaceElevated,
                     contentColor = Color(0xFF38BDF8),
                     borderColor = Color(0xFF38BDF8).copy(alpha = 0.55f),
-                    onClick = onOpenFreezeZonePicker,
+                    onClick = {
+                        onMarkFeatureSeen(FeatureBadgeTracker.FREEZE_ZONES)
+                        onOpenFreezeZonePicker()
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     minHeight = 40.dp
                 )
@@ -831,8 +940,31 @@ fun SettingsTabContent(
                 title = "Батарея, одометр и права",
                 subtitle = "${profile.seriesCells}S · ${profile.capacityWh.toInt()} Вт·ч · ${if (allPermsOk) "права ОК" else "нужны права"}",
                 expanded = isOpen(SettingsSection.BATTERY_PERMS),
+                hasNew = hasNewInBattery,
                 onToggle = { toggle(SettingsSection.BATTERY_PERMS) }
             ) {
+                SectionLabelWithNew("ОДОМЕТР САМОКАТА (ОБЩИЙ ПРОБЕГ)", isNew(FeatureBadgeTracker.ODOMETER_SYNC))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CompactField("Сейчас на экране, км", currentOdoStr, { currentOdoStr = it }, Modifier.weight(1f))
+                    OledActionButton(
+                        text = "Задать",
+                        onClick = {
+                            val target = currentOdoStr.replace(',', '.').toDoubleOrNull()
+                            if (target != null && target >= 0.0) {
+                                onSetCurrentTotalOdometerKm(target)
+                            } else {
+                                onShowMessage("Введите корректное число км")
+                            }
+                        },
+                        minHeight = 48.dp
+                    )
+                }
+                Text(
+                    text = String.format(Locale.US, "Итого сейчас: %.1f км (базовый пробег: %.1f км)", totalOdometerKm, profile.initialOdometerKm),
+                    style = VoltTypography.labelMicro,
+                    color = palette.textSecondary
+                )
+                HorizontalDivider(thickness = 1.dp, color = palette.border)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CompactField("S (банки)", seriesStr, { seriesStr = it }, Modifier.weight(1f))
                     CompactField("Полный V", fullVStr, { fullVStr = it }, Modifier.weight(1f))
@@ -1278,11 +1410,41 @@ fun SettingsTabContent(
 }
 
 @Composable
+private fun NewBadge() {
+    val palette = LocalVoltPalette.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(palette.accent)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = "NEW",
+            style = VoltTypography.labelMicro.copy(fontWeight = FontWeight.ExtraBold),
+            color = palette.onAccent
+        )
+    }
+}
+
+@Composable
+private fun SectionLabelWithNew(text: String, showNew: Boolean) {
+    val palette = LocalVoltPalette.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(text, style = VoltTypography.labelMicro, color = palette.textSecondary)
+        if (showNew) NewBadge()
+    }
+}
+
+@Composable
 private fun SettingsAccordionCard(
     icon: ImageVector,
     title: String,
     subtitle: String,
     expanded: Boolean,
+    hasNew: Boolean = false,
     onToggle: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -1320,11 +1482,14 @@ private fun SettingsAccordionCard(
                         )
                     }
                     Column {
-                        Text(
-                            text = title,
-                            style = VoltMaterialTypography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.textPrimary
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = title,
+                                style = VoltMaterialTypography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.textPrimary
+                            )
+                            if (hasNew && !expanded) NewBadge()
+                        }
                         Text(
                             text = subtitle,
                             style = VoltTypography.labelMicro,

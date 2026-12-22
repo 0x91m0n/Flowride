@@ -60,6 +60,7 @@ fun YandexScooterMapView(
     modifier: Modifier = Modifier,
     draftPrivacyZone: MapPrivacyZoneCircle? = null,
     showHeatmap: Boolean = false,
+    heatmapStyleMode: String = "thermal",
     heatmapTracks: List<List<LiveTrackPoint>> = emptyList(),
     gpxGuidePoints: List<Pair<Double, Double>> = emptyList(),
     navRoutePoints: List<Pair<Double, Double>> = emptyList(),
@@ -263,6 +264,7 @@ fun YandexScooterMapView(
         impactPins,
         inspectedRideId,
         showHeatmap,
+        heatmapStyleMode,
         heatmapTracks,
         gpxGuidePoints,
         navRoutePoints,
@@ -299,12 +301,33 @@ fun YandexScooterMapView(
             }
         }
         if (showHeatmap) {
-            heatmapTracks.forEach { track ->
-                if (track.size >= 2) {
-                    val pts = track.map { Point(it.latitude, it.longitude) }
-                    overlayCollection.addPolyline(Polyline(pts)).apply {
-                        strokeWidth = 3f
-                        setStrokeColor(Color.argb(140, Color.red(accentColorInt), Color.green(accentColorInt), Color.blue(accentColorInt)))
+            if (heatmapStyleMode == "classic") {
+                heatmapTracks.forEach { track ->
+                    if (track.size >= 2) {
+                        val pts = track.map { Point(it.latitude, it.longitude) }
+                        overlayCollection.addPolyline(Polyline(pts)).apply {
+                            strokeWidth = 3f
+                            setStrokeColor(Color.argb(140, Color.red(accentColorInt), Color.green(accentColorInt), Color.blue(accentColorInt)))
+                        }
+                    }
+                }
+            } else {
+                HeatmapFrequencyBuilder.build(heatmapTracks).forEach { seg ->
+                    val colorHex = when (seg.tier) {
+                        4 -> "#E6F43F5E"
+                        3 -> "#D9F59E0B"
+                        2 -> "#CC22C55E"
+                        else -> "#B338BDF8"
+                    }
+                    val width = when (seg.tier) {
+                        4 -> 5.2f
+                        3 -> 4.0f
+                        2 -> 3.2f
+                        else -> 2.4f
+                    }
+                    overlayCollection.addPolyline(Polyline(seg.coords.map { (lat, lng) -> Point(lat, lng) })).apply {
+                        strokeWidth = width
+                        setStrokeColor(Color.parseColor(colorHex))
                     }
                 }
             }

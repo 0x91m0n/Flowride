@@ -29,7 +29,9 @@ import xyz.x91m0n.volttrack.data.db.RideEntity
 import xyz.x91m0n.volttrack.data.db.RideTrackPlayEntity
 import xyz.x91m0n.volttrack.data.db.ScooterProfileEntity
 import xyz.x91m0n.volttrack.domain.BatteryCalculator
+import xyz.x91m0n.volttrack.domain.Formatters
 import xyz.x91m0n.volttrack.domain.GpxParser
+import xyz.x91m0n.volttrack.domain.GraphicsPreset
 import xyz.x91m0n.volttrack.domain.PrivacyTrimmer
 import xyz.x91m0n.volttrack.domain.ReplayFrame
 import xyz.x91m0n.volttrack.domain.RideAnalytics
@@ -163,6 +165,8 @@ data class VoltTrackUiState(
     val editToolMode: TrackEditTool = TrackEditTool.ADD_AUTO,
     val isExpandedChartsOpen: Boolean = false,
     val expandedChartsInitialTab: ExpandedChartTab = ExpandedChartTab.OVERVIEW,
+    val isCalibratingSuspension: Boolean = false,
+    val seenFeatureIds: Set<String> = emptySet(),
     val isReplayingRide: Boolean = false,
     val isReplayPlaying: Boolean = false,
     val replaySpeedMultiplier: Float = 5f,
@@ -257,7 +261,12 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
     init {
         offlineMapManager.refreshRegions()
         refreshWatchIntegrations()
-        _uiState.update { it.copy(recentSearchDestinations = RecentNavDestinations.load(app)) }
+        _uiState.update {
+            it.copy(
+                recentSearchDestinations = RecentNavDestinations.load(app),
+                seenFeatureIds = FeatureBadgeTracker.loadSeen(app)
+            )
+        }
 
         val autoCheck = GitHubUpdateChecker.isAutoCheckEnabled(app)
         _uiState.update { it.copy(autoUpdateEnabled = autoCheck) }
@@ -1395,6 +1404,112 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun deleteFreezeZone(zone: FreezeZoneEntity) {
         viewModelScope.launch { repo.deleteFreezeZone(zone) }
+    }
+
+    fun markFeatureSeen(featureId: String) {
+        if (featureId in _uiState.value.seenFeatureIds) return
+        val updated = FeatureBadgeTracker.markSeen(app, featureId)
+        _uiState.update { it.copy(seenFeatureIds = updated) }
+    }
+
+    fun setCurrentTotalOdometerKm(targetTotalKm: Double) {
+        val st = _uiState.value
+        val recordedKm = (st.totalOdometerKm - st.profile.initialOdometerKm).coerceAtLeast(0.0)
+        val newInitialKm = (targetTotalKm - recordedKm).coerceAtLeast(0.0)
+        markFeatureSeen(FeatureBadgeTracker.ODOMETER_SYNC)
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(initialOdometerKm = newInitialKm) }
+        }
+        _commands.tryEmit(UiCommand.ShowMessage("Одометр синхронизирован: ${String.format(java.util.Locale.US, "%.1f", targetTotalKm)} км"))
+    }
+
+    fun applyGraphicsPreset(preset: GraphicsPreset) {
+        markFeatureSeen(FeatureBadgeTracker.GRAPHICS_PRESETS)
+        viewModelScope.launch {
+            repo.updateProfile {
+                it.copy(
+                    graphicsPresetId = preset.id,
+                    enable3dBuildings = preset.enable3d,
+                    buildings3dMinZoom = preset.minZoom3d,
+                    enableMotionEffects = preset.motionEffects,
+                    showHouseNumbers = preset.houseNumbers,
+                    enableFestiveSnow = preset.festiveSnow
+                )
+            }
+        }
+        _commands.tryEmit(UiCommand.ShowMessage("Графика: ${preset.label}"))
+    }
+
+    fun setBuildings3dMinZoom(minZoom: Float) {
+        markFeatureSeen(FeatureBadgeTracker.GRAPHICS_PRESETS)
+        val clamped = minZoom.coerceIn(11.0f, 16.0f)
+        viewModelScope.launch {
+            repo.updateProfile {
+                it.copy(
+                    buildings3dMinZoom = clamped,
+                    graphicsPresetId = GraphicsPreset.CUSTOM.id
+                )
+            }
+        }
+    }
+
+    fun toggleShowHouseNumbers(show: Boolean) {
+        markFeatureSeen(FeatureBadgeTracker.GRAPHICS_PRESETS)
+        viewModelScope.launch {
+            repo.updateProfile {
+                it.copy(
+                    showHouseNumbers = show,
+                    graphicsPresetId = GraphicsPreset.CUSTOM.id
+                )
+            }
+        }
+    }
+
+    fun setHeatmapStyleMode(mode: String) {
+        val clean = if (mode == "classic") "classic" else "thermal"
+        markFeatureSeen(FeatureBadgeTracker.HEATMAP_THERMAL)
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(heatmapStyleMode = clean) }
+        }
+    }
+
+    fun openSuspensionCalibration() {
+        markFeatureSeen(FeatureBadgeTracker.SUSPENSION_CALIBRATION)
+        _uiState.update { it.copy(isCalibratingSuspension = true) }
+    }
+
+    fun closeSuspensionCalibration() {
+        _uiState.update { it.copy(isCalibratingSuspension = false) }
+    }
+
+    fun saveSuspensionCalibration(scale: Float) {
+        val clamped = scale.coerceIn(0.45f, 3.0f)
+        markFeatureSeen(FeatureBadgeTracker.SUSPENSION_CALIBRATION)
+        coordinator.sensorManager.imuEngine.setCalibrationScale(clamped)
+        viewModelScope.launch {
+            repo.updateProfile {
+                it.copy(
+                    roughnessCalibrationScale = clamped,
+                    roughnessCalibrated = true
+                )
+            }
+        }
+        _uiState.update { it.copy(isCalibratingSuspension = false) }
+        _commands.tryEmit(UiCommand.ShowMessage("Подвеска откалибрована (${String.format(java.util.Locale.US, "%.2fx", clamped)})"))
+    }
+
+    fun resetSuspensionCalibration() {
+        coordinator.sensorManager.imuEngine.setCalibrationScale(1.0f)
+        viewModelScope.launch {
+            repo.updateProfile {
+                it.copy(
+                    roughnessCalibrationScale = 1.0f,
+                    roughnessCalibrated = false
+                )
+            }
+        }
+        _uiState.update { it.copy(isCalibratingSuspension = false) }
+        _commands.tryEmit(UiCommand.ShowMessage("Калибровка подвески сброшена (1.0x)"))
     }
 
     fun setYearWrappedOpen(open: Boolean) {

@@ -1,0 +1,887 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 12,
+    "identityHash": "9ade3a627adbbce99899bf25e2811196",
+    "entities": [
+      {
+        "tableName": "rides",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `startedAtMs` INTEGER NOT NULL, `endedAtMs` INTEGER, `isMock` INTEGER NOT NULL, `title` TEXT NOT NULL, `notes` TEXT NOT NULL, `distanceMeters` REAL NOT NULL, `totalDurationMs` INTEGER NOT NULL, `movingDurationMs` INTEGER NOT NULL, `totalAvgSpeedKmh` REAL NOT NULL, `movingAvgSpeedKmh` REAL NOT NULL, `maxSpeedKmh` REAL NOT NULL, `elevationGainMeters` REAL NOT NULL, `elevationLossMeters` REAL NOT NULL, `avgHeartRateBpm` INTEGER, `maxHeartRateBpm` INTEGER, `startVoltage` REAL, `endVoltage` REAL, `consumedWh` REAL, `whPerKm` REAL, `weatherTempC` REAL, `weatherWindKmh` REAL, `weatherWindDirDeg` REAL, `weatherCode` INTEGER, `weatherLabel` TEXT, `webhookSent` INTEGER NOT NULL, `matchedTrackJson` TEXT, `avgRoughnessRms` REAL, `maxShockG` REAL, `impactCount` INTEGER NOT NULL, `maxLeanAngleDeg` REAL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAtMs",
+            "columnName": "startedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "endedAtMs",
+            "columnName": "endedAtMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "isMock",
+            "columnName": "isMock",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "notes",
+            "columnName": "notes",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "distanceMeters",
+            "columnName": "distanceMeters",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "totalDurationMs",
+            "columnName": "totalDurationMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "movingDurationMs",
+            "columnName": "movingDurationMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "totalAvgSpeedKmh",
+            "columnName": "totalAvgSpeedKmh",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "movingAvgSpeedKmh",
+            "columnName": "movingAvgSpeedKmh",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "maxSpeedKmh",
+            "columnName": "maxSpeedKmh",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "elevationGainMeters",
+            "columnName": "elevationGainMeters",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "elevationLossMeters",
+            "columnName": "elevationLossMeters",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "avgHeartRateBpm",
+            "columnName": "avgHeartRateBpm",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "maxHeartRateBpm",
+            "columnName": "maxHeartRateBpm",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "startVoltage",
+            "columnName": "startVoltage",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "endVoltage",
+            "columnName": "endVoltage",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "consumedWh",
+            "columnName": "consumedWh",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "whPerKm",
+            "columnName": "whPerKm",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "weatherTempC",
+            "columnName": "weatherTempC",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "weatherWindKmh",
+            "columnName": "weatherWindKmh",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "weatherWindDirDeg",
+            "columnName": "weatherWindDirDeg",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "weatherCode",
+            "columnName": "weatherCode",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "weatherLabel",
+            "columnName": "weatherLabel",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "webhookSent",
+            "columnName": "webhookSent",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "matchedTrackJson",
+            "columnName": "matchedTrackJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "avgRoughnessRms",
+            "columnName": "avgRoughnessRms",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "maxShockG",
+            "columnName": "maxShockG",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "impactCount",
+            "columnName": "impactCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "maxLeanAngleDeg",
+            "columnName": "maxLeanAngleDeg",
+            "affinity": "REAL"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "track_points",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `rideId` INTEGER NOT NULL, `timestampMs` INTEGER NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `altitudeMeters` REAL NOT NULL, `speedKmh` REAL NOT NULL, `smoothedSpeedKmh` REAL NOT NULL, `bearingDeg` REAL NOT NULL, `accuracyMeters` REAL NOT NULL, `heartRateBpm` INTEGER, `roughnessRms` REAL, `leanAngleDeg` REAL, `peakShockG` REAL, FOREIGN KEY(`rideId`) REFERENCES `rides`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rideId",
+            "columnName": "rideId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "timestampMs",
+            "columnName": "timestampMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "latitude",
+            "columnName": "latitude",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "longitude",
+            "columnName": "longitude",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "altitudeMeters",
+            "columnName": "altitudeMeters",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "speedKmh",
+            "columnName": "speedKmh",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "smoothedSpeedKmh",
+            "columnName": "smoothedSpeedKmh",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bearingDeg",
+            "columnName": "bearingDeg",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accuracyMeters",
+            "columnName": "accuracyMeters",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "heartRateBpm",
+            "columnName": "heartRateBpm",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "roughnessRms",
+            "columnName": "roughnessRms",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "leanAngleDeg",
+            "columnName": "leanAngleDeg",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "peakShockG",
+            "columnName": "peakShockG",
+            "affinity": "REAL"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_track_points_rideId_timestampMs",
+            "unique": false,
+            "columnNames": [
+              "rideId",
+              "timestampMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_track_points_rideId_timestampMs` ON `${TABLE_NAME}` (`rideId`, `timestampMs`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "rides",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "rideId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "maintenance_items",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `intervalKm` REAL NOT NULL, `lastServiceOdometerKm` REAL NOT NULL, `notifyThresholdKm` REAL NOT NULL, `notes` TEXT NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "intervalKm",
+            "columnName": "intervalKm",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastServiceOdometerKm",
+            "columnName": "lastServiceOdometerKm",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "notifyThresholdKm",
+            "columnName": "notifyThresholdKm",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "notes",
+            "columnName": "notes",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "scooter_profile",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `seriesCells` INTEGER NOT NULL, `nominalVoltage` REAL NOT NULL, `fullVoltage` REAL NOT NULL, `cutoffVoltage` REAL NOT NULL, `capacityWh` REAL NOT NULL, `initialOdometerKm` REAL NOT NULL, `lastKnownVoltage` REAL NOT NULL, `autoPauseEnabled` INTEGER NOT NULL, `autoPauseDelaySec` INTEGER NOT NULL, `keepScreenOn` INTEGER NOT NULL, `mapStyleId` TEXT NOT NULL, `accentId` TEXT NOT NULL, `themeId` TEXT NOT NULL, `showBatteryMetrics` INTEGER NOT NULL, `showDevMockButton` INTEGER NOT NULL, `debugModeEnabled` INTEGER NOT NULL, `pinnedHudActions` TEXT NOT NULL, `compactPinnedHud` INTEGER NOT NULL, `riderMarkerStyleId` TEXT NOT NULL, `riderMarkerPulse` INTEGER NOT NULL, `customMarkerPath` TEXT NOT NULL, `enableMotionEffects` INTEGER NOT NULL, `minTrackListenSec` INTEGER NOT NULL, `hrSensorAddress` TEXT NOT NULL, `hrSensorName` TEXT NOT NULL, `autoLaunchMiFitness` INTEGER NOT NULL, `dashStyleId` TEXT NOT NULL, `dashMaxSpeedKmh` REAL NOT NULL, `speedWarningKmh` REAL NOT NULL, `enable3dBuildings` INTEGER NOT NULL, `mapEngineId` TEXT NOT NULL, `yandexMapKitApiKey` TEXT NOT NULL, `autoMapDayNight` INTEGER NOT NULL, `dayMapStyleId` TEXT NOT NULL, `nightMapStyleId` TEXT NOT NULL, `showTrafficLayer` INTEGER NOT NULL, `trafficProviderId` TEXT NOT NULL, `tomtomApiKey` TEXT NOT NULL, `customTrafficTileUrl` TEXT NOT NULL, `yandexWeatherApiKey` TEXT NOT NULL, `enableFestiveSnow` INTEGER NOT NULL, `webhookUrl` TEXT NOT NULL, `webhookWifiOnly` INTEGER NOT NULL, `phoneMountMode` TEXT NOT NULL, `roughnessCalibrationScale` REAL NOT NULL, `roughnessCalibrated` INTEGER NOT NULL, `heatmapStyleMode` TEXT NOT NULL, `graphicsPresetId` TEXT NOT NULL, `buildings3dMinZoom` REAL NOT NULL, `showHouseNumbers` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "seriesCells",
+            "columnName": "seriesCells",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "nominalVoltage",
+            "columnName": "nominalVoltage",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fullVoltage",
+            "columnName": "fullVoltage",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "cutoffVoltage",
+            "columnName": "cutoffVoltage",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "capacityWh",
+            "columnName": "capacityWh",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "initialOdometerKm",
+            "columnName": "initialOdometerKm",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastKnownVoltage",
+            "columnName": "lastKnownVoltage",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "autoPauseEnabled",
+            "columnName": "autoPauseEnabled",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "autoPauseDelaySec",
+            "columnName": "autoPauseDelaySec",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "keepScreenOn",
+            "columnName": "keepScreenOn",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mapStyleId",
+            "columnName": "mapStyleId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accentId",
+            "columnName": "accentId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "themeId",
+            "columnName": "themeId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "showBatteryMetrics",
+            "columnName": "showBatteryMetrics",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "showDevMockButton",
+            "columnName": "showDevMockButton",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "debugModeEnabled",
+            "columnName": "debugModeEnabled",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "pinnedHudActions",
+            "columnName": "pinnedHudActions",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "compactPinnedHud",
+            "columnName": "compactPinnedHud",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "riderMarkerStyleId",
+            "columnName": "riderMarkerStyleId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "riderMarkerPulse",
+            "columnName": "riderMarkerPulse",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "customMarkerPath",
+            "columnName": "customMarkerPath",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "enableMotionEffects",
+            "columnName": "enableMotionEffects",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "minTrackListenSec",
+            "columnName": "minTrackListenSec",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "hrSensorAddress",
+            "columnName": "hrSensorAddress",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "hrSensorName",
+            "columnName": "hrSensorName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "autoLaunchMiFitness",
+            "columnName": "autoLaunchMiFitness",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dashStyleId",
+            "columnName": "dashStyleId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dashMaxSpeedKmh",
+            "columnName": "dashMaxSpeedKmh",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "speedWarningKmh",
+            "columnName": "speedWarningKmh",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "enable3dBuildings",
+            "columnName": "enable3dBuildings",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mapEngineId",
+            "columnName": "mapEngineId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "yandexMapKitApiKey",
+            "columnName": "yandexMapKitApiKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "autoMapDayNight",
+            "columnName": "autoMapDayNight",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dayMapStyleId",
+            "columnName": "dayMapStyleId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "nightMapStyleId",
+            "columnName": "nightMapStyleId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "showTrafficLayer",
+            "columnName": "showTrafficLayer",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "trafficProviderId",
+            "columnName": "trafficProviderId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tomtomApiKey",
+            "columnName": "tomtomApiKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "customTrafficTileUrl",
+            "columnName": "customTrafficTileUrl",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "yandexWeatherApiKey",
+            "columnName": "yandexWeatherApiKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "enableFestiveSnow",
+            "columnName": "enableFestiveSnow",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "webhookUrl",
+            "columnName": "webhookUrl",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "webhookWifiOnly",
+            "columnName": "webhookWifiOnly",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "phoneMountMode",
+            "columnName": "phoneMountMode",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "roughnessCalibrationScale",
+            "columnName": "roughnessCalibrationScale",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "roughnessCalibrated",
+            "columnName": "roughnessCalibrated",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "heatmapStyleMode",
+            "columnName": "heatmapStyleMode",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "graphicsPresetId",
+            "columnName": "graphicsPresetId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "buildings3dMinZoom",
+            "columnName": "buildings3dMinZoom",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "showHouseNumbers",
+            "columnName": "showHouseNumbers",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "privacy_zones",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `radiusMeters` REAL NOT NULL, `trimStart` INTEGER NOT NULL, `trimEnd` INTEGER NOT NULL, `enabled` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "latitude",
+            "columnName": "latitude",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "longitude",
+            "columnName": "longitude",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "radiusMeters",
+            "columnName": "radiusMeters",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "trimStart",
+            "columnName": "trimStart",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "trimEnd",
+            "columnName": "trimEnd",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "enabled",
+            "columnName": "enabled",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "freeze_zones",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `radiusMeters` REAL NOT NULL, `enabled` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "latitude",
+            "columnName": "latitude",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "longitude",
+            "columnName": "longitude",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "radiusMeters",
+            "columnName": "radiusMeters",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "enabled",
+            "columnName": "enabled",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "ride_track_plays",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `rideId` INTEGER NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `album` TEXT NOT NULL, `packageName` TEXT NOT NULL, `startedAtMs` INTEGER NOT NULL, `listenedSeconds` INTEGER NOT NULL, `latitude` REAL, `longitude` REAL, FOREIGN KEY(`rideId`) REFERENCES `rides`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rideId",
+            "columnName": "rideId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "artist",
+            "columnName": "artist",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "album",
+            "columnName": "album",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "packageName",
+            "columnName": "packageName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAtMs",
+            "columnName": "startedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "listenedSeconds",
+            "columnName": "listenedSeconds",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "latitude",
+            "columnName": "latitude",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "longitude",
+            "columnName": "longitude",
+            "affinity": "REAL"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_ride_track_plays_rideId_startedAtMs",
+            "unique": false,
+            "columnNames": [
+              "rideId",
+              "startedAtMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_ride_track_plays_rideId_startedAtMs` ON `${TABLE_NAME}` (`rideId`, `startedAtMs`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "rides",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "rideId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '9ade3a627adbbce99899bf25e2811196')"
+    ]
+  }
+}

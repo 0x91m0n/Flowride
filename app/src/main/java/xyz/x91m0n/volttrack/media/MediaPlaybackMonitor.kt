@@ -304,6 +304,7 @@ class MediaPlaybackMonitor(private val context: Context) {
     private val monitoredControllers = LinkedHashMap<MediaSession.Token, Pair<MediaController, MediaController.Callback>>()
     private var lastPlayingPackageName: String? = null
     private var sessionsListenerRegistered = false
+    private var isMonitoringActive = false
 
     private fun createControllerCallback(): MediaController.Callback = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) {
@@ -337,12 +338,34 @@ class MediaPlaybackMonitor(private val context: Context) {
     fun refreshPermissionState() {
         val granted = hasNotificationAccess()
         _nowPlaying.update { it.copy(hasListenerAccess = granted) }
-        if (granted) {
+        if (granted && isMonitoringActive) {
+            attach()
+        } else if (!granted) {
+            detach()
+        }
+    }
+
+    /**
+     * Enables/disables active media polling and session callbacks so the app drains
+     * zero battery in the background when no ride is active and the UI is closed.
+     */
+    fun setActiveMonitoring(active: Boolean) {
+        isMonitoringActive = active
+        if (active) {
+            attach()
+        } else {
+            detach()
+        }
+    }
+
+    fun onSystemListenerConnected() {
+        if (isMonitoringActive) {
             attach()
         }
     }
 
     fun attach() {
+        if (!isMonitoringActive) return
         if (!hasNotificationAccess()) {
             _nowPlaying.update { it.copy(hasListenerAccess = false) }
             return
@@ -355,6 +378,20 @@ class MediaPlaybackMonitor(private val context: Context) {
             rebindFromSystemSessions()
         }
         ensureTicker()
+    }
+
+    fun detach() {
+        tickJob?.cancel()
+        tickJob = null
+        if (sessionsListenerRegistered) {
+            runCatching { mediaSessionManager.removeOnActiveSessionsChangedListener(sessionsChangedListener) }
+            sessionsListenerRegistered = false
+        }
+        monitoredControllers.values.forEach { (ctrl, cb) ->
+            runCatching { ctrl.unregisterCallback(cb) }
+        }
+        monitoredControllers.clear()
+        activeController = null
     }
 
     private fun rebindFromSystemSessions() {

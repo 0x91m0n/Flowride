@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Route
@@ -67,6 +69,7 @@ import xyz.x91m0n.volttrack.ui.theme.OledCard
 import xyz.x91m0n.volttrack.ui.theme.VoltMaterialTypography
 import xyz.x91m0n.volttrack.ui.UiCommand
 import xyz.x91m0n.volttrack.ui.VoltTrackViewModel
+import xyz.x91m0n.volttrack.ui.components.MarkdownReleaseNotes
 import xyz.x91m0n.volttrack.ui.components.SnowfallOverlay
 import xyz.x91m0n.volttrack.ui.screens.DashModeScreen
 import xyz.x91m0n.volttrack.ui.screens.DragModeScreen
@@ -82,6 +85,7 @@ import xyz.x91m0n.volttrack.ui.screens.RideDetailSheet
 import xyz.x91m0n.volttrack.ui.screens.RideReplayBar
 import xyz.x91m0n.volttrack.ui.screens.SettingsTabContent
 import xyz.x91m0n.volttrack.ui.screens.SheetDetent
+import xyz.x91m0n.volttrack.ui.screens.SuspensionCalibrationOverlay
 import xyz.x91m0n.volttrack.ui.screens.TelemetrySheetContent
 import xyz.x91m0n.volttrack.ui.screens.TrackEditorOverlay
 import xyz.x91m0n.volttrack.ui.screens.VoltageModal
@@ -111,6 +115,7 @@ class MainActivity : ComponentActivity() {
             BackHandler(enabled = true) {
                 when {
                     state.voltageModal != null -> viewModel.dismissVoltageModal()
+                    state.isCalibratingSuspension -> viewModel.closeSuspensionCalibration()
                     state.isExpandedChartsOpen -> viewModel.closeExpandedCharts()
                     state.isEditingTrack -> viewModel.cancelTrackEditing()
                     state.isReplayingRide -> viewModel.closeRideReplay()
@@ -360,6 +365,7 @@ class MainActivity : ComponentActivity() {
                             draftFreezeZone = state.draftFreezeCircle,
                             impactPins = state.inspectedImpactPins,
                             showHeatmap = state.showHeatmap,
+                            heatmapStyleMode = state.profile.heatmapStyleMode,
                             heatmapTracks = state.heatmapTracks,
                             gpxGuidePoints = state.gpxGuidePoints,
                             navRoutePoints = state.activeNavRoute?.polyline.orEmpty(),
@@ -405,6 +411,7 @@ class MainActivity : ComponentActivity() {
                             draftFreezeZone = state.draftFreezeCircle,
                             impactPins = state.inspectedImpactPins,
                             showHeatmap = state.showHeatmap,
+                            heatmapStyleMode = state.profile.heatmapStyleMode,
                             heatmapTracks = state.heatmapTracks,
                             gpxGuidePoints = state.gpxGuidePoints,
                             navRoutePoints = state.activeNavRoute?.polyline.orEmpty(),
@@ -427,6 +434,8 @@ class MainActivity : ComponentActivity() {
                             inspectedFocusPoint = state.inspectedFocusPoint,
                             focusCameraNonce = state.focusCameraNonce,
                             enable3dBuildings = state.profile.enable3dBuildings,
+                            buildings3dMinZoom = state.profile.buildings3dMinZoom,
+                            showHouseNumbers = state.profile.showHouseNumbers,
                             is3dTiltActive = state.is3dTiltActive,
                             showTrafficLayer = state.profile.showTrafficLayer,
                             tilt3dNonce = state.tilt3dNonce,
@@ -492,6 +501,7 @@ class MainActivity : ComponentActivity() {
                             compactPinnedHud = state.profile.compactPinnedHud,
                             menuExpanded = hudMenuExpanded,
                             showHeatmap = state.showHeatmap,
+                            heatmapStyleMode = state.profile.heatmapStyleMode,
                             enable3dBuildings = state.profile.enable3dBuildings,
                             is3dTiltActive = state.is3dTiltActive,
                             showTrafficLayer = state.profile.showTrafficLayer,
@@ -517,6 +527,10 @@ class MainActivity : ComponentActivity() {
                             onCycleCameraMode = viewModel::cycleCameraMode,
                             onRecenter = viewModel::recenterCamera,
                             onToggleHeatmap = viewModel::toggleHeatmap,
+                            onToggleHeatmapStyleMode = {
+                                val next = if (state.profile.heatmapStyleMode == "classic") "thermal" else "classic"
+                                viewModel.setHeatmapStyleMode(next)
+                            },
                             onToggle3dBuildings = { viewModel.toggle3dBuildings(!state.profile.enable3dBuildings) },
                             onToggle3dTilt = viewModel::toggle3dTilt,
                             onToggleTrafficLayer = { viewModel.toggleTrafficLayer(!state.profile.showTrafficLayer) },
@@ -637,6 +651,7 @@ class MainActivity : ComponentActivity() {
                                         onSharePngCard = viewModel::shareInspectedPngCard,
                                         onStartReplay = viewModel::openRideReplay,
                                         onStartTrackEdit = viewModel::startTrackEditing,
+                                        onOpenSuspensionCalibration = viewModel::openSuspensionCalibration,
                                         onOpenExpandedCharts = viewModel::openExpandedCharts,
                                         onClose = viewModel::exitRideInspection,
                                         onExportGpx = viewModel::exportInspectedGpx,
@@ -674,7 +689,9 @@ class MainActivity : ComponentActivity() {
                                     maintenanceContent = {
                                         MaintenanceTabContent(
                                             totalOdometerKm = state.totalOdometerKm,
+                                            initialOdometerKm = state.profile.initialOdometerKm,
                                             items = state.maintenanceItems,
+                                            onUpdateTotalOdometerKm = viewModel::setCurrentTotalOdometerKm,
                                             onMarkDone = viewModel::markMaintenanceDone,
                                             onAddItem = viewModel::addMaintenanceItem,
                                             onDeleteItem = viewModel::deleteMaintenanceItem
@@ -701,6 +718,8 @@ class MainActivity : ComponentActivity() {
                                             availableUpdate = state.availableUpdate,
                                             updateDownloadProgress = state.updateDownloadProgress,
                                             updateStatusText = state.updateStatusText,
+                                            seenFeatureIds = state.seenFeatureIds,
+                                            totalOdometerKm = state.totalOdometerKm,
                                             onSelectMapStyle = viewModel::setMapStyle,
                                             onToggleAutoMapDayNight = viewModel::toggleAutoMapDayNight,
                                             onSelectDayMapStyle = viewModel::setDayMapStyle,
@@ -751,6 +770,13 @@ class MainActivity : ComponentActivity() {
                                             onDeleteFreezeZone = viewModel::deleteFreezeZone,
                                             onSetPhoneMountMode = viewModel::setPhoneMountMode,
                                             onCalibratePhoneMount = viewModel::calibratePhoneMount,
+                                            onApplyGraphicsPreset = viewModel::applyGraphicsPreset,
+                                            onSetBuildings3dMinZoom = viewModel::setBuildings3dMinZoom,
+                                            onToggleShowHouseNumbers = viewModel::toggleShowHouseNumbers,
+                                            onSetHeatmapStyleMode = viewModel::setHeatmapStyleMode,
+                                            onResetSuspensionCalibration = viewModel::resetSuspensionCalibration,
+                                            onSetCurrentTotalOdometerKm = viewModel::setCurrentTotalOdometerKm,
+                                            onMarkFeatureSeen = viewModel::markFeatureSeen,
                                             onToggleAutoUpdate = viewModel::toggleAutoUpdate,
                                             onCheckUpdatesNow = { viewModel.checkForUpdates(manual = true) },
                                             onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
@@ -828,6 +854,16 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    if (state.isCalibratingSuspension && state.inspectedRide != null) {
+                        SuspensionCalibrationOverlay(
+                            points = state.inspectedRawPoints,
+                            currentScale = state.profile.roughnessCalibrationScale,
+                            onSaveCalibration = viewModel::saveSuspensionCalibration,
+                            onResetCalibration = viewModel::resetSuspensionCalibration,
+                            onDismiss = viewModel::closeSuspensionCalibration
+                        )
+                    }
+
                     if (state.isExpandedChartsOpen && state.inspectedRide != null) {
                         ExpandedChartsOverlay(
                             ride = state.inspectedRide!!,
@@ -880,12 +916,14 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     if (rel.releaseNotes.isNotBlank()) {
-                                        Text(
-                                            text = rel.releaseNotes.take(400),
-                                            style = VoltMaterialTypography.bodyMedium,
-                                            color = palette.textSecondary,
-                                            maxLines = 8
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 260.dp)
+                                                .verticalScroll(rememberScrollState())
+                                        ) {
+                                            MarkdownReleaseNotes(markdown = rel.releaseNotes)
+                                        }
                                     }
                                     val prog = state.updateDownloadProgress
                                     if (prog != null) {

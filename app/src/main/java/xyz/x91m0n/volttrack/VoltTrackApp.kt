@@ -24,6 +24,6 @@ class VoltTrackApp : Application() {
     override fun onCreate() {
         super.onCreate()
         MapLibre.getInstance(this)
-        mediaMonitor.attach()
+        // Media monitor attaches strictly on foreground UI or active ride to prevent idle background drain
     }
 }

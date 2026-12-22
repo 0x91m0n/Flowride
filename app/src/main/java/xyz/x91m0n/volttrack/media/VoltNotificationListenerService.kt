@@ -7,7 +7,7 @@ import xyz.x91m0n.volttrack.VoltTrackApp
 class VoltNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
-        (applicationContext as? VoltTrackApp)?.mediaMonitor?.attach()
+        (applicationContext as? VoltTrackApp)?.mediaMonitor?.onSystemListenerConnected()
     }
 
     override fun onListenerDisconnected() {
