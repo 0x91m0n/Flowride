@@ -50,6 +50,12 @@ sealed interface SessionEvent {
         val distanceMeters: Double,
         val startVoltage: Double?
     ) : SessionEvent
+    data class ShowCrashAlert(
+        val event: DetectedCrashEvent,
+        val latitude: Double,
+        val longitude: Double,
+        val rideId: Long?
+    ) : SessionEvent
     data class ShowToast(val message: String) : SessionEvent
 }
 
@@ -108,6 +114,10 @@ class RideSessionCoordinator(
                 mediaMonitor.setMinListenSeconds(profile.minTrackListenSec)
                 sensorManager.setMountMode(profile.phoneMountMode)
                 sensorManager.imuEngine.setCalibrationScale(profile.roughnessCalibrationScale)
+                sensorManager.imuEngine.crashDetector.configure(
+                    enabled = profile.crashDetectionEnabled,
+                    sensitivity = profile.crashDetectionSensitivity
+                )
             }
         }
 
@@ -117,12 +127,24 @@ class RideSessionCoordinator(
             }
         }
 
-        // Observe live pocket-aware IMU telemetry & impact events
+        // Observe live pocket-aware IMU telemetry & impact / crash events
         scope.launch {
             sensorManager.imuState.collect { imu ->
                 engine.setImuSnapshot(imu, sensorManager.gnssSatellitesUsed)
+                val crashEv = sensorManager.imuEngine.consumeCrashEvent()
+                if (crashEv != null && _telemetry.value.status == TrackingStatus.RECORDING) {
+                    val pos = _telemetry.value.currentPosition
+                    _events.tryEmit(
+                        SessionEvent.ShowCrashAlert(
+                            event = crashEv,
+                            latitude = pos?.latitude ?: lastRealFix?.latitude ?: 0.0,
+                            longitude = pos?.longitude ?: lastRealFix?.longitude ?: 0.0,
+                            rideId = activeRideId
+                        )
+                    )
+                }
                 val impactG = sensorManager.imuEngine.consumeImpactEvent()
-                if (impactG != null && _telemetry.value.status == TrackingStatus.RECORDING) {
+                if (impactG != null && crashEv == null && _telemetry.value.status == TrackingStatus.RECORDING) {
                     _events.tryEmit(
                         SessionEvent.ShowToast(
                             "Зафиксирован удар (${String.format(java.util.Locale.US, "%.1f", impactG)}G)"

@@ -1,11 +1,20 @@
 package xyz.x91m0n.volttrack.ui.screens
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,12 +31,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -104,13 +117,15 @@ fun NowPlayingBar(
     val progress = if (nowPlaying.durationMs > 0L) {
         (positionMs.toFloat() / nowPlaying.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
+    val musicTint = nowPlaying.accentColorInt?.let { Color(it) } ?: palette.accent
+    val swipeThresholdPx = with(density) { 58.dp.toPx() }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(palette.surface.copy(alpha = 0.96f))
-            .border(1.dp, palette.border, RoundedCornerShape(18.dp))
+            .border(1.dp, if (nowPlaying.isPlaying) musicTint.copy(alpha = 0.55f) else palette.border, RoundedCornerShape(18.dp))
             .pointerInput(Unit) {
                 var dragY = 0f
                 detectVerticalDragGestures(
@@ -118,6 +133,25 @@ fun NowPlayingBar(
                     onVerticalDrag = { _, dy -> dragY += dy },
                     onDragEnd = {
                         if (dragY < -expandThresholdPx) onExpand()
+                    }
+                )
+            }
+            .pointerInput(Unit) {
+                var dragX = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { dragX = 0f },
+                    onHorizontalDrag = { _, dx -> dragX += dx },
+                    onDragEnd = {
+                        when {
+                            dragX < -swipeThresholdPx -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onNext()
+                            }
+                            dragX > swipeThresholdPx -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onPrev()
+                            }
+                        }
                     }
                 )
             }
@@ -169,7 +203,10 @@ fun NowPlayingBar(
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        if (nowPlaying.isPlaying) {
+                            MiniEqualizerBars(color = musicTint)
+                        }
                         Text(
                             text = nowPlaying.title,
                             style = VoltMaterialTypography.bodyLarge.copy(
@@ -263,7 +300,7 @@ fun NowPlayingBar(
                     modifier = Modifier
                         .fillMaxWidth(progress)
                         .height(3.dp)
-                        .background(palette.accent)
+                        .background(musicTint)
                 )
             }
         }
@@ -283,10 +320,15 @@ fun ExpandedMusicPlayerOverlay(
     onNext: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onSeekByDelta: (Long) -> Unit,
+    onSetVolume: (Int) -> Unit = {},
+    onAdjustVolume: (Int) -> Unit = {},
+    onToggleMute: () -> Unit = {},
+    onSelectSession: (String) -> Unit = {},
     onOpenPlayerApp: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = LocalVoltPalette.current
+    val musicTint = nowPlaying.accentColorInt?.let { Color(it) } ?: palette.accent
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val dismissThresholdPx = with(density) { 80.dp.toPx() }
@@ -372,7 +414,7 @@ fun ExpandedMusicPlayerOverlay(
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = "Открыть плеер",
+                            text = nowPlaying.sourceAppLabel.ifBlank { "Открыть плеер" },
                             style = VoltTypography.labelMicro.copy(fontWeight = FontWeight.SemiBold),
                             color = palette.textPrimary
                         )
@@ -594,6 +636,127 @@ fun ExpandedMusicPlayerOverlay(
                     TnumText("+10с", VoltTypography.compactMetric, color = palette.textPrimary)
                 }
             }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Glove-friendly media volume bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.surfaceElevated)
+                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                IconButton(onClick = onToggleMute, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = if (nowPlaying.isMuted || nowPlaying.volumeLevel <= 0) {
+                            Icons.AutoMirrored.Rounded.VolumeOff
+                        } else {
+                            Icons.AutoMirrored.Rounded.VolumeUp
+                        },
+                        contentDescription = "Без звука",
+                        tint = if (nowPlaying.isMuted) palette.danger else musicTint,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAdjustVolume(-1)
+                    },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(Icons.Rounded.Remove, "Тише", tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                }
+                Slider(
+                    value = nowPlaying.volumeLevel.toFloat(),
+                    onValueChange = { onSetVolume(it.toInt()) },
+                    valueRange = 0f..nowPlaying.maxVolume.coerceAtLeast(1).toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = musicTint,
+                        activeTrackColor = musicTint,
+                        inactiveTrackColor = palette.border
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAdjustVolume(+1)
+                    },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, "Громче", tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            // Player switcher when multiple media sessions are active
+            if (nowPlaying.availableSessions.size > 1) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    nowPlaying.availableSessions.forEach { sess ->
+                        val active = sess.packageName == nowPlaying.packageName
+                        OledCapsule(
+                            onClick = { onSelectSession(sess.packageName) },
+                            containerColor = if (active) musicTint.copy(alpha = 0.2f) else palette.surfaceElevated,
+                            borderColor = if (active) musicTint else palette.border
+                        ) {
+                            if (sess.isPlaying) {
+                                MiniEqualizerBars(color = if (active) musicTint else palette.accent)
+                            }
+                            Text(
+                                text = sess.appLabel,
+                                style = VoltTypography.labelMicro.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
+                                color = if (active) musicTint else palette.textSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniEqualizerBars(color: Color) {
+    val transition = rememberInfiniteTransition(label = "eq")
+    val b1 by transition.animateFloat(
+        initialValue = 0.35f, targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
+        label = "eq1"
+    )
+    val b2 by transition.animateFloat(
+        initialValue = 0.9f, targetValue = 0.3f,
+        animationSpec = infiniteRepeatable(tween(510, easing = LinearEasing), RepeatMode.Reverse),
+        label = "eq2"
+    )
+    val b3 by transition.animateFloat(
+        initialValue = 0.45f, targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(tween(370, easing = LinearEasing), RepeatMode.Reverse),
+        label = "eq3"
+    )
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom,
+        modifier = Modifier.height(12.dp)
+    ) {
+        listOf(b1, b2, b3).forEach { frac ->
+            Box(
+                modifier = Modifier
+                    .width(2.5.dp)
+                    .height((12f * frac).dp)
+                    .clip(RoundedCornerShape(1.5.dp))
+                    .background(color)
+            )
         }
     }
 }

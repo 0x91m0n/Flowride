@@ -61,37 +61,30 @@ object SpeedGradientBuilder {
             )
         }
 
-        val sampledIndices = LinkedHashSet<Int>()
-        sampledIndices.add(0)
-        if (points.size <= MAX_STOPS) {
-            for (i in 1 until points.size - 1) {
-                sampledIndices.add(i)
+        // Sample uniformly by cumulative DISTANCE (never by array index!) so adding/deleting
+        // a vertex in one part of the track NEVER shifts colors anywhere else on the route.
+        val stopCount = MAX_STOPS.coerceAtLeast(2)
+        val result = ArrayList<GradientStopData>(stopCount)
+        var segCursor = 0
+        for (k in 0 until stopCount) {
+            val progress = k.toDouble() / (stopCount - 1).toDouble()
+            val targetDist = totalDist * progress
+            while (segCursor < points.lastIndex - 1 && cumDist[segCursor + 1] < targetDist) {
+                segCursor++
             }
-        } else {
-            val step = (points.size - 1).toDouble() / (MAX_STOPS - 1)
-            for (k in 1 until MAX_STOPS - 1) {
-                sampledIndices.add((k * step).roundToInt().coerceIn(1, points.size - 2))
-            }
-        }
-        sampledIndices.add(points.size - 1)
-
-        val result = mutableListOf<GradientStopData>()
-        var lastProgress = -1.0
-        for (idx in sampledIndices.sorted()) {
-            val progress = (cumDist[idx] / totalDist).coerceIn(0.0, 1.0)
-            val color = speedToColorInt(points[idx].smoothedSpeedKmh)
+            val d0 = cumDist[segCursor]
+            val d1 = cumDist[segCursor + 1]
+            val segLen = (d1 - d0).coerceAtLeast(1e-6)
+            val t = ((targetDist - d0) / segLen).coerceIn(0.0, 1.0)
+            val interpSpeed = points[segCursor].smoothedSpeedKmh +
+                (points[segCursor + 1].smoothedSpeedKmh - points[segCursor].smoothedSpeedKmh) * t.toFloat()
+            val color = speedToColorInt(interpSpeed)
             if (result.isEmpty()) {
                 result.add(GradientStopData(0.0, color))
-                lastProgress = 0.0
-            } else if (idx == points.size - 1) {
-                if (1.0 - lastProgress < MIN_PROGRESS_DELTA) {
-                    result[result.lastIndex] = GradientStopData(1.0, color)
-                } else {
-                    result.add(GradientStopData(1.0, color))
-                }
-            } else if (progress - lastProgress >= MIN_PROGRESS_DELTA && 1.0 - progress >= MIN_PROGRESS_DELTA) {
+            } else if (k == stopCount - 1) {
+                result.add(GradientStopData(1.0, color))
+            } else if (progress - result.last().progress >= MIN_PROGRESS_DELTA && 1.0 - progress >= MIN_PROGRESS_DELTA) {
                 result.add(GradientStopData(progress, color))
-                lastProgress = progress
             }
         }
 

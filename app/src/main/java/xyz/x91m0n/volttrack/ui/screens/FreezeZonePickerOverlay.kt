@@ -42,6 +42,7 @@ import xyz.x91m0n.volttrack.ui.theme.VoltTypography
 import java.util.Locale
 
 data class FreezeZoneDraft(
+    val editingZoneId: Long? = null,
     val name: String = "Лифт / Мост",
     val radiusMeters: Double = 45.0
 )
@@ -70,7 +71,7 @@ fun FreezeZonePickerOverlay(
         ) {
             Icon(Icons.Rounded.AcUnit, null, tint = FreezeIceCyan, modifier = Modifier.size(15.dp))
             Text(
-                text = "Подвиньте карту на лифт / тоннель",
+                text = "Двигайте карту или нажмите на нужную точку",
                 style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.SemiBold),
                 color = palette.textPrimary
             )
@@ -124,7 +125,11 @@ fun FreezeZonePickerOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Точка заморозки GPS", style = VoltMaterialTypography.titleLarge, color = palette.textPrimary)
+                    Text(
+                        if (draft.editingZoneId != null) "Редактировать заморозку" else "Точка заморозки GPS",
+                        style = VoltMaterialTypography.titleLarge,
+                        color = palette.textPrimary
+                    )
                     TnumText(
                         text = String.format(Locale.US, "%.4f, %.4f", mapCenterLat, mapCenterLng),
                         style = VoltTypography.labelMicro,

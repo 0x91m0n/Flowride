@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -32,8 +33,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import xyz.x91m0n.volttrack.data.db.RideTrackPlayEntity
 import xyz.x91m0n.volttrack.domain.Formatters
 import xyz.x91m0n.volttrack.domain.ReplayFrame
 import xyz.x91m0n.volttrack.domain.RideReplayEngine
@@ -46,6 +49,7 @@ import java.util.Locale
 @Composable
 fun RideReplayBar(
     frame: ReplayFrame?,
+    currentTrackPlay: RideTrackPlayEntity? = null,
     isPlaying: Boolean,
     speedMultiplier: Float,
     followCamera: Boolean,
@@ -131,6 +135,35 @@ fun RideReplayBar(
 
                 IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Rounded.Close, "Закрыть реплей", tint = palette.textSecondary, modifier = Modifier.size(20.dp))
+                }
+            }
+
+            // Synced soundtrack pill for the song playing at this moment of the ride
+            if (currentTrackPlay != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.surfaceElevated)
+                        .border(1.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Rounded.MusicNote, null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = buildString {
+                            append(currentTrackPlay.title)
+                            if (currentTrackPlay.artist.isNotBlank()) {
+                                append(" — ")
+                                append(currentTrackPlay.artist)
+                            }
+                        },
+                        style = VoltTypography.labelMicro.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 

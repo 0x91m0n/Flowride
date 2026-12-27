@@ -4,6 +4,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
@@ -26,17 +28,30 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+data class MediaSessionSummary(
+    val packageName: String,
+    val appLabel: String,
+    val title: String,
+    val isPlaying: Boolean
+)
+
 data class NowPlayingState(
     val title: String = "",
     val artist: String = "",
     val album: String = "",
     val packageName: String = "",
+    val sourceAppLabel: String = "",
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val playbackSpeed: Float = 1f,
     val positionUpdateElapsedMs: Long = 0L,
     val albumArt: Bitmap? = null,
+    val accentColorInt: Int? = null,
+    val volumeLevel: Int = 0,
+    val maxVolume: Int = 15,
+    val isMuted: Boolean = false,
+    val availableSessions: List<MediaSessionSummary> = emptyList(),
     val listenedSeconds: Int = 0,
     val isCommittedToRide: Boolean = false,
     val remainingSkipFilterSec: Int? = null,
@@ -289,6 +304,7 @@ class MediaPlaybackMonitor(private val context: Context) {
     private val appContext = context.applicationContext
     private val listenerComponent = ComponentName(appContext, VoltNotificationListenerService::class.java)
     private val mediaSessionManager = appContext.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val filter = TrackListenFilter(minListenMs = 15_000L)
@@ -303,6 +319,11 @@ class MediaPlaybackMonitor(private val context: Context) {
     private var activeController: MediaController? = null
     private val monitoredControllers = LinkedHashMap<MediaSession.Token, Pair<MediaController, MediaController.Callback>>()
     private var lastPlayingPackageName: String? = null
+    private var preferredPackageName: String? = null
+    private var preMuteVolume: Int = 5
+    private var lastAccentCacheKey: String = ""
+    private var lastAccentColorInt: Int? = null
+    private val appLabelCache = HashMap<String, String>()
     private var sessionsListenerRegistered = false
     private var isMonitoringActive = false
 
@@ -415,12 +436,17 @@ class MediaPlaybackMonitor(private val context: Context) {
                 val now = System.currentTimeMillis()
                 filter.onTick(now).forEach { ev -> _trackEvents.tryEmit(ev) }
                 val cand = filter.getActiveCandidateSnapshot()
-                if (cand != null && _nowPlaying.value.hasTrack) {
+                val curVol = runCatching { audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(0)
+                val maxVol = runCatching { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }.getOrDefault(15)
+                if (_nowPlaying.value.hasTrack) {
                     _nowPlaying.update {
                         it.copy(
-                            listenedSeconds = (cand.accumulatedPlayMs / 1000L).toInt(),
-                            isCommittedToRide = cand.committed,
-                            remainingSkipFilterSec = filter.getRemainingSecondsToCommit()
+                            listenedSeconds = cand?.let { c -> (c.accumulatedPlayMs / 1000L).toInt() } ?: it.listenedSeconds,
+                            isCommittedToRide = cand?.committed ?: it.isCommittedToRide,
+                            remainingSkipFilterSec = filter.getRemainingSecondsToCommit(),
+                            volumeLevel = curVol,
+                            maxVolume = maxVol,
+                            isMuted = curVol <= 0
                         )
                     }
                 }
@@ -466,6 +492,86 @@ class MediaPlaybackMonitor(private val context: Context) {
         val base = current.currentEstimatedPositionMs()
         val max = if (current.durationMs > 0L) current.durationMs else Long.MAX_VALUE
         seekTo((base + deltaMs).coerceIn(0L, max))
+    }
+
+    fun setMediaVolume(level: Int) {
+        val maxVol = runCatching { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }.getOrDefault(15)
+        val clamped = level.coerceIn(0, maxVol)
+        runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, clamped, 0) }
+        if (clamped > 0) preMuteVolume = clamped
+        _nowPlaying.update { it.copy(volumeLevel = clamped, maxVolume = maxVol, isMuted = clamped <= 0) }
+    }
+
+    fun adjustMediaVolume(delta: Int) {
+        val cur = runCatching { audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(0)
+        setMediaVolume(cur + delta)
+    }
+
+    fun toggleMute() {
+        val cur = runCatching { audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(0)
+        if (cur > 0) {
+            preMuteVolume = cur
+            setMediaVolume(0)
+        } else {
+            val restore = preMuteVolume.coerceAtLeast(2)
+            setMediaVolume(restore)
+        }
+    }
+
+    fun selectSessionPackage(packageName: String) {
+        preferredPackageName = packageName.takeIf { it.isNotBlank() }
+        rebindFromSystemSessions()
+    }
+
+    private fun resolveAppLabel(packageName: String): String {
+        if (packageName.isBlank()) return ""
+        return appLabelCache.getOrPut(packageName) {
+            runCatching {
+                val pm = appContext.packageManager
+                val info = pm.getApplicationInfo(packageName, 0)
+                pm.getApplicationLabel(info).toString()
+            }.getOrElse { packageName.substringAfterLast('.') }
+        }
+    }
+
+    private fun extractAccentColor(trackKey: String, art: Bitmap?): Int? {
+        if (art == null) {
+            lastAccentCacheKey = ""
+            lastAccentColorInt = null
+            return null
+        }
+        if (trackKey == lastAccentCacheKey) return lastAccentColorInt
+        val color = runCatching {
+            val scaled = Bitmap.createScaledBitmap(art, 16, 16, true)
+            var bestScore = -1f
+            var bestColor: Int? = null
+            val hsv = FloatArray(3)
+            for (y in 0 until scaled.height) {
+                for (x in 0 until scaled.width) {
+                    val px = scaled.getPixel(x, y)
+                    if (Color.alpha(px) < 180) continue
+                    Color.colorToHSV(px, hsv)
+                    val sat = hsv[1]
+                    val bri = hsv[2]
+                    if (bri < 0.25f) continue
+                    val score = sat * 1.6f + bri * 0.6f
+                    if (score > bestScore && sat > 0.22f) {
+                        bestScore = score
+                        bestColor = px
+                    }
+                }
+            }
+            if (scaled !== art) scaled.recycle()
+            bestColor?.let { c ->
+                Color.colorToHSV(c, hsv)
+                hsv[1] = hsv[1].coerceIn(0.45f, 0.9f)
+                hsv[2] = hsv[2].coerceIn(0.68f, 0.96f)
+                Color.HSVToColor(hsv)
+            }
+        }.getOrNull()
+        lastAccentCacheKey = trackKey
+        lastAccentColorInt = color
+        return color
     }
 
     fun openSourcePlayerApp(launchContext: Context) {
@@ -539,7 +645,33 @@ class MediaPlaybackMonitor(private val context: Context) {
             )
         }
 
-        val bestIdx = MediaSessionSelector.selectBestIndex(candidates, lastPlayingPackageName)
+        val summaries = candidates.filter { MediaSessionSelector.isEligibleSession(it) }
+            .distinctBy { it.packageName }
+            .map { cand ->
+                MediaSessionSummary(
+                    packageName = cand.packageName,
+                    appLabel = resolveAppLabel(cand.packageName),
+                    title = cand.title,
+                    isPlaying = cand.playbackState == PlaybackState.STATE_PLAYING
+                )
+            }
+
+        val preferredIdx = preferredPackageName?.let { pref ->
+            candidates.indexOfFirst { it.packageName == pref && MediaSessionSelector.isEligibleSession(it) }
+        } ?: -1
+
+        val bestIdx = if (preferredIdx >= 0 &&
+            candidates[preferredIdx].playbackState == PlaybackState.STATE_PLAYING
+        ) {
+            preferredIdx
+        } else if (preferredIdx >= 0 && candidates.none {
+                MediaSessionSelector.isEligibleSession(it) && it.playbackState == PlaybackState.STATE_PLAYING
+            }
+        ) {
+            preferredIdx
+        } else {
+            MediaSessionSelector.selectBestIndex(candidates, lastPlayingPackageName)
+        }
         val best = if (bestIdx >= 0) controllers[bestIdx] else null
 
         if (best != null && best.playbackState?.state == PlaybackState.STATE_PLAYING) {
@@ -549,13 +681,24 @@ class MediaPlaybackMonitor(private val context: Context) {
         }
 
         activeController = best
-        syncFromController(best)
+        syncFromController(best, summaries)
     }
 
-    private fun syncFromController(controller: MediaController?) {
+    private fun syncFromController(
+        controller: MediaController?,
+        summaries: List<MediaSessionSummary> = _nowPlaying.value.availableSessions
+    ) {
         val hasAccess = hasNotificationAccess()
+        val curVol = runCatching { audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(0)
+        val maxVol = runCatching { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }.getOrDefault(15)
         if (controller == null) {
-            _nowPlaying.value = NowPlayingState(hasListenerAccess = hasAccess)
+            _nowPlaying.value = NowPlayingState(
+                hasListenerAccess = hasAccess,
+                volumeLevel = curVol,
+                maxVolume = maxVol,
+                isMuted = curVol <= 0,
+                availableSessions = summaries
+            )
             filter.onStateUpdate("", "", "", "", isPlaying = false, nowMs = System.currentTimeMillis())
                 .forEach { _trackEvents.tryEmit(it) }
             return
@@ -577,7 +720,13 @@ class MediaPlaybackMonitor(private val context: Context) {
                 MediaSessionCandidate(pkg, title, stateCode, durationMs)
             )
         ) {
-            _nowPlaying.value = NowPlayingState(hasListenerAccess = hasAccess)
+            _nowPlaying.value = NowPlayingState(
+                hasListenerAccess = hasAccess,
+                volumeLevel = curVol,
+                maxVolume = maxVol,
+                isMuted = curVol <= 0,
+                availableSessions = summaries
+            )
             filter.onStateUpdate("", "", "", "", isPlaying = false, nowMs = System.currentTimeMillis())
                 .forEach { _trackEvents.tryEmit(it) }
             return
@@ -590,6 +739,7 @@ class MediaPlaybackMonitor(private val context: Context) {
         val posMs = pbState?.position?.coerceAtLeast(0L) ?: 0L
         val speed = pbState?.playbackSpeed?.takeIf { it > 0f } ?: 1f
         val elapsedMs = pbState?.lastPositionUpdateTime?.takeIf { it > 0L } ?: SystemClock.elapsedRealtime()
+        val accentColor = extractAccentColor("${pkg}|${artist}|${title}", art)
 
         filter.onStateUpdate(
             title = title,
@@ -606,12 +756,18 @@ class MediaPlaybackMonitor(private val context: Context) {
             artist = artist,
             album = album,
             packageName = pkg,
+            sourceAppLabel = resolveAppLabel(pkg),
             isPlaying = isPlaying,
             positionMs = posMs,
             durationMs = durationMs,
             playbackSpeed = speed,
             positionUpdateElapsedMs = elapsedMs,
             albumArt = art,
+            accentColorInt = accentColor,
+            volumeLevel = curVol,
+            maxVolume = maxVol,
+            isMuted = curVol <= 0,
+            availableSessions = summaries,
             listenedSeconds = ((cand?.accumulatedPlayMs ?: 0L) / 1000L).toInt(),
             isCommittedToRide = cand?.committed ?: false,
             remainingSkipFilterSec = filter.getRemainingSecondsToCommit(),

@@ -50,7 +50,12 @@ class RideTrackingService : LifecycleService() {
     private var locationUpdatesActive = false
     private var hardwareGpsRegistered = false
     private var lastFusedElapsedMs = 0L
+    private var lastFusedAccuracyM = Float.MAX_VALUE
+    private var lastGpsElapsedMs = 0L
+    private var lastGpsLat = Double.NaN
+    private var lastGpsLng = Double.NaN
     private var lastDeliveredElapsedMs = 0L
+    private var lastDeliveredFixNanos = 0L
     private var lastNotifElapsedMs = 0L
     private var lastNotifStatus: TrackingStatus? = null
 
@@ -148,21 +153,46 @@ class RideTrackingService : LifecycleService() {
             if (ageMs > MAX_FIX_AGE_MS) {
                 return
             }
+            // Monotonic fix guard: drop stale out-of-order fixes that pull the track backwards
+            if (lastDeliveredFixNanos > 0L && loc.elapsedRealtimeNanos <= lastDeliveredFixNanos) {
+                return
+            }
         }
 
         val nowElapsed = SystemClock.elapsedRealtime()
-        if (fromFused) {
-            lastFusedElapsedMs = nowElapsed
-            if (nowElapsed - lastDeliveredElapsedMs >= 180L) {
+        val locAcc = if (loc.hasAccuracy()) loc.accuracy else 15f
+        if (!fromFused) {
+            // Pure hardware GNSS (GPS_PROVIDER) is PRIMARY: zero Wi-Fi/cell-tower NLP router jumps
+            lastGpsElapsedMs = nowElapsed
+            lastGpsLat = loc.latitude
+            lastGpsLng = loc.longitude
+            if (nowElapsed - lastDeliveredElapsedMs >= 400L) {
                 lastDeliveredElapsedMs = nowElapsed
+                if (loc.elapsedRealtimeNanos > 0L) lastDeliveredFixNanos = loc.elapsedRealtimeNanos
                 coordinator.onGpsLocation(loc)
             }
         } else {
-            val fusedTimedOut = nowElapsed - lastFusedElapsedMs >= 1200L
-            val accurateFastTick = nowElapsed - lastDeliveredElapsedMs >= 450L &&
-                loc.hasAccuracy() && loc.accuracy <= 15f
-            if (fusedTimedOut || accurateFastTick) {
+            // Fused is ONLY a fallback when hardware GNSS has been silent >= 4s (e.g. deep urban canyon/tunnel)
+            lastFusedElapsedMs = nowElapsed
+            lastFusedAccuracyM = locAcc
+            val gpsSilent = lastGpsElapsedMs == 0L || (nowElapsed - lastGpsElapsedMs >= 4_000L)
+            if (!gpsSilent) return
+
+            // Reject NLP Wi-Fi/cell glitches that teleport > 30m from recent GNSS fix with >10m uncertainty
+            if (lastGpsElapsedMs > 0L &&
+                nowElapsed - lastGpsElapsedMs <= 15_000L &&
+                !lastGpsLat.isNaN() && !lastGpsLng.isNaN() &&
+                locAcc > 10f
+            ) {
+                val jumpM = xyz.x91m0n.volttrack.map.SpeedGradientBuilder.haversineMeters(
+                    lastGpsLat, lastGpsLng, loc.latitude, loc.longitude
+                )
+                if (jumpM > 30.0) return
+            }
+
+            if (nowElapsed - lastDeliveredElapsedMs >= 450L) {
                 lastDeliveredElapsedMs = nowElapsed
+                if (loc.elapsedRealtimeNanos > 0L) lastDeliveredFixNanos = loc.elapsedRealtimeNanos
                 coordinator.onGpsLocation(loc)
             }
         }
@@ -203,6 +233,11 @@ class RideTrackingService : LifecycleService() {
         val nowElapsed = SystemClock.elapsedRealtime()
         lastDeliveredElapsedMs = nowElapsed
         lastFusedElapsedMs = 0L
+        lastFusedAccuracyM = Float.MAX_VALUE
+        lastGpsElapsedMs = 0L
+        lastGpsLat = Double.NaN
+        lastGpsLng = Double.NaN
+        lastDeliveredFixNanos = 0L
 
         val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 500L)
             .setMinUpdateIntervalMillis(250L)

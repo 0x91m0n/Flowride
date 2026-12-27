@@ -26,6 +26,7 @@ import xyz.x91m0n.volttrack.data.db.FreezeZoneEntity
 import xyz.x91m0n.volttrack.data.db.MaintenanceItemEntity
 import xyz.x91m0n.volttrack.data.db.PrivacyZoneEntity
 import xyz.x91m0n.volttrack.data.db.RideEntity
+import xyz.x91m0n.volttrack.data.db.RideIncidentEntity
 import xyz.x91m0n.volttrack.data.db.RideTrackPlayEntity
 import xyz.x91m0n.volttrack.data.db.ScooterProfileEntity
 import xyz.x91m0n.volttrack.domain.BatteryCalculator
@@ -43,6 +44,7 @@ import xyz.x91m0n.volttrack.domain.SeasonalHelper
 import xyz.x91m0n.volttrack.domain.SolarTimeHelper
 import xyz.x91m0n.volttrack.domain.TrackEditTool
 import xyz.x91m0n.volttrack.domain.TrackEditorEngine
+import xyz.x91m0n.volttrack.domain.TrackSpikeCleaner
 import xyz.x91m0n.volttrack.domain.VoltBackupManager
 import xyz.x91m0n.volttrack.domain.YearWrappedCardGenerator
 import xyz.x91m0n.volttrack.domain.model.AppTab
@@ -71,9 +73,12 @@ import xyz.x91m0n.volttrack.network.UpdateCheckResult
 import xyz.x91m0n.volttrack.network.WebhookWorker
 import xyz.x91m0n.volttrack.tracking.SessionEvent
 import xyz.x91m0n.volttrack.ui.components.DashStyle
+import xyz.x91m0n.volttrack.ui.screens.AddIncidentDraft
+import xyz.x91m0n.volttrack.ui.screens.CrashAlertRequest
 import xyz.x91m0n.volttrack.ui.screens.ExpandedChartTab
 import xyz.x91m0n.volttrack.ui.screens.FreezeZoneDraft
 import xyz.x91m0n.volttrack.ui.screens.HudAction
+import xyz.x91m0n.volttrack.ui.screens.IncidentLabels
 import xyz.x91m0n.volttrack.ui.screens.PrivacyZoneDraft
 import xyz.x91m0n.volttrack.ui.screens.SheetDetent
 import xyz.x91m0n.volttrack.ui.screens.VoltageModalPurpose
@@ -109,6 +114,8 @@ data class VoltTrackUiState(
     val privacyZoneDraft: PrivacyZoneDraft = PrivacyZoneDraft(),
     val isPickingFreezeZone: Boolean = false,
     val freezeZoneDraft: FreezeZoneDraft = FreezeZoneDraft(),
+    val zoneFocusTarget: Pair<Double, Double>? = null,
+    val zoneFocusNonce: Int = 0,
     val isRefreshingWeather: Boolean = false,
     val showHeatmap: Boolean = false,
     val heatmapTracks: List<List<LiveTrackPoint>> = emptyList(),
@@ -154,6 +161,11 @@ data class VoltTrackUiState(
     val useMatchedTrackForInspection: Boolean = false,
     val isSnappingToRoads: Boolean = false,
     val inspectedTrackPlays: List<RideTrackPlayEntity> = emptyList(),
+    val inspectedIncidents: List<RideIncidentEntity> = emptyList(),
+    val inspectedPrivacyTrimPreview: Boolean = false,
+    val inspectedPrivacyTrimmedCount: Int = 0,
+    val activeCrashAlert: CrashAlertRequest? = null,
+    val addIncidentDraft: AddIncidentDraft? = null,
     val inspectedScrubFraction: Float? = null,
     val inspectedFocusPoint: LiveTrackPoint? = null,
     val focusCameraNonce: Int = 0,
@@ -162,7 +174,9 @@ data class VoltTrackUiState(
     val editAddedWaypoints: List<Pair<Double, Double>> = emptyList(),
     val editUndoStackSize: Int = 0,
     val editSelectedVertexIndex: Int? = null,
-    val editToolMode: TrackEditTool = TrackEditTool.ADD_AUTO,
+    val editCutStartIdx: Int? = null,
+    val editCutEndIdx: Int? = null,
+    val editToolMode: TrackEditTool = TrackEditTool.CUT_RANGE,
     val isExpandedChartsOpen: Boolean = false,
     val expandedChartsInitialTab: ExpandedChartTab = ExpandedChartTab.OVERVIEW,
     val isCalibratingSuspension: Boolean = false,
@@ -179,10 +193,20 @@ data class VoltTrackUiState(
     val mapCenterLng: Double = 65.5272
 ) {
     val inspectedDisplayPoints: List<LiveTrackPoint>
-        get() = when {
-            isEditingTrack -> editTrackDraftPoints
-            useMatchedTrackForInspection && inspectedMatchedPoints.size >= 2 -> inspectedMatchedPoints
-            else -> inspectedRawPoints
+        get() {
+            val base = when {
+                isEditingTrack -> editTrackDraftPoints
+                useMatchedTrackForInspection && inspectedMatchedPoints.size >= 2 -> inspectedMatchedPoints
+                else -> inspectedRawPoints
+            }
+            if (isEditingTrack) return base
+            val shouldHidePrivacy = profile.hidePrivacyZonesOnMap || inspectedPrivacyTrimPreview
+            return if (shouldHidePrivacy && privacyZones.any { it.enabled }) {
+                val trimmed = PrivacyTrimmer.trimTrack(base, privacyZones)
+                if (trimmed.size >= 2) trimmed else base
+            } else {
+                base
+            }
         }
 
     val navAltRoutePolylines: List<List<Pair<Double, Double>>>
@@ -224,9 +248,40 @@ data class VoltTrackUiState(
         } else null
 
     val inspectedImpactPins: List<Pair<Double, Double>>
-        get() = inspectedRawPoints.mapNotNull { pt ->
-            val g = pt.peakShockG
-            if (g != null && g >= 3.0f) pt.latitude to pt.longitude else null
+        get() = buildList {
+            inspectedIncidents.forEach { add(it.latitude to it.longitude) }
+            inspectedRawPoints.forEach { pt ->
+                val g = pt.peakShockG
+                if (g != null && g >= 3.0f) add(pt.latitude to pt.longitude)
+            }
+        }
+
+    val editSelectedPointCoord: Pair<Double, Double>?
+        get() {
+            val idx = when (editToolMode) {
+                TrackEditTool.CUT_RANGE -> editCutStartIdx
+                TrackEditTool.MOVE_VERTEX -> editSelectedVertexIndex
+                else -> null
+            } ?: return null
+            val pt = editTrackDraftPoints.getOrNull(idx) ?: return null
+            return pt.latitude to pt.longitude
+        }
+
+    val editCutPreviewCoords: List<Pair<Double, Double>>
+        get() {
+            val a = editCutStartIdx ?: return emptyList()
+            val b = editCutEndIdx ?: return emptyList()
+            val lo = minOf(a, b).coerceIn(0, (editTrackDraftPoints.size - 1).coerceAtLeast(0))
+            val hi = maxOf(a, b).coerceIn(0, (editTrackDraftPoints.size - 1).coerceAtLeast(0))
+            if (hi <= lo || editTrackDraftPoints.size < 2) return emptyList()
+            return editTrackDraftPoints.subList(lo, hi + 1).map { it.latitude to it.longitude }
+        }
+
+    val editCutCount: Int
+        get() {
+            val a = editCutStartIdx ?: return 0
+            val b = editCutEndIdx ?: return 0
+            return (kotlin.math.abs(b - a) - 1).coerceAtLeast(0)
         }
 }
 
@@ -428,6 +483,18 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
                             )
                         }
                     }
+                    is SessionEvent.ShowCrashAlert -> {
+                        _uiState.update {
+                            it.copy(
+                                activeCrashAlert = CrashAlertRequest(
+                                    event = event.event,
+                                    latitude = event.latitude,
+                                    longitude = event.longitude,
+                                    rideId = event.rideId
+                                )
+                            )
+                        }
+                    }
                     is SessionEvent.ShowToast -> _commands.tryEmit(UiCommand.ShowMessage(event.message))
                 }
             }
@@ -549,6 +616,10 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
     fun mediaNext() = mediaMonitor.skipNext()
     fun mediaSeekTo(positionMs: Long) = mediaMonitor.seekTo(positionMs)
     fun mediaSeekByDelta(deltaMs: Long) = mediaMonitor.seekByDelta(deltaMs)
+    fun mediaSetVolume(level: Int) = mediaMonitor.setMediaVolume(level)
+    fun mediaAdjustVolume(delta: Int) = mediaMonitor.adjustMediaVolume(delta)
+    fun mediaToggleMute() = mediaMonitor.toggleMute()
+    fun mediaSelectSession(pkg: String) = mediaMonitor.selectSessionPackage(pkg)
     fun openMusicApp() = mediaMonitor.openSourcePlayerApp(app)
     fun setMusicPlayerExpanded(expanded: Boolean) {
         _uiState.update { it.copy(isMusicPlayerExpanded = expanded) }
@@ -705,16 +776,30 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         val st = _uiState.value
         val ride = st.inspectedRide ?: return
         val accentInt = st.themePreset.palette.accent.toArgb()
-        runCatching {
-            RideShareCardGenerator.shareRideCard(
-                context = app,
-                ride = ride,
-                points = st.inspectedDisplayPoints,
-                trackPlays = st.inspectedTrackPlays,
-                accentColorInt = accentInt
-            )
-        }.onFailure { err ->
-            _commands.tryEmit(UiCommand.ShowMessage("Ошибка генерации PNG: ${err.localizedMessage ?: "неизвестно"}"))
+        viewModelScope.launch {
+            val basePts = if (st.useMatchedTrackForInspection && st.inspectedMatchedPoints.size >= 2) {
+                st.inspectedMatchedPoints
+            } else {
+                st.inspectedRawPoints
+            }
+            val zones = repo.getEnabledPrivacyZones()
+            val trim = PrivacyTrimmer.trimTrackWithStats(basePts, zones)
+            val trimmedTotal = trim.trimmedStartCount + trim.trimmedEndCount
+            val cardPts = if (trim.points.size >= 2) trim.points else basePts
+            runCatching {
+                RideShareCardGenerator.shareRideCard(
+                    context = app,
+                    ride = ride,
+                    points = cardPts,
+                    trackPlays = st.inspectedTrackPlays,
+                    accentColorInt = accentInt
+                )
+                if (trimmedTotal > 0) {
+                    _commands.tryEmit(UiCommand.ShowMessage("Карточка PNG: скрыто $trimmedTotal тчк в приватной зоне"))
+                }
+            }.onFailure { err ->
+                _commands.tryEmit(UiCommand.ShowMessage("Ошибка генерации PNG: ${err.localizedMessage ?: "неизвестно"}"))
+            }
         }
     }
 
@@ -896,8 +981,19 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onMapTap(lat: Double, lng: Double) {
-        if (_uiState.value.isEditingTrack) {
-            onTrackEditMapTap(lat, lng)
+        val st = _uiState.value
+        when {
+            st.isEditingTrack -> onTrackEditMapTap(lat, lng)
+            st.isPickingPrivacyZone || st.isPickingFreezeZone -> {
+                _uiState.update {
+                    it.copy(
+                        zoneFocusTarget = lat to lng,
+                        zoneFocusNonce = it.zoneFocusNonce + 1,
+                        mapCenterLat = lat,
+                        mapCenterLng = lng
+                    )
+                }
+            }
         }
     }
 
@@ -999,13 +1095,22 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
                 editAddedWaypoints = emptyList(),
                 editUndoStackSize = 0,
                 editSelectedVertexIndex = null,
-                editToolMode = TrackEditTool.ADD_AUTO
+                editCutStartIdx = null,
+                editCutEndIdx = null,
+                editToolMode = TrackEditTool.CUT_RANGE
             )
         }
     }
 
     fun setTrackEditTool(tool: TrackEditTool) {
-        _uiState.update { it.copy(editToolMode = tool) }
+        _uiState.update {
+            it.copy(
+                editToolMode = tool,
+                editSelectedVertexIndex = null,
+                editCutStartIdx = null,
+                editCutEndIdx = null
+            )
+        }
     }
 
     fun onTrackEditMapTap(lat: Double, lng: Double) {
@@ -1015,6 +1120,47 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         val added = st.editAddedWaypoints
 
         when (st.editToolMode) {
+            TrackEditTool.CUT_RANGE -> {
+                val hit = TrackEditorEngine.findNearestVertexIndex(current, lat, lng, maxRadiusMeters = 45.0)
+                if (hit == null) {
+                    _commands.tryEmit(UiCommand.ShowMessage("Приблизьте карту и нажмите ближе к линии трека"))
+                    return
+                }
+                val startIdx = st.editCutStartIdx
+                val endIdx = st.editCutEndIdx
+                when {
+                    startIdx == null || endIdx != null -> {
+                        _uiState.update { it.copy(editCutStartIdx = hit, editCutEndIdx = null) }
+                    }
+                    kotlin.math.abs(hit - startIdx) <= 1 -> {
+                        _commands.tryEmit(UiCommand.ShowMessage("Выберите точку дальше по треку (через выброс)"))
+                    }
+                    else -> {
+                        _uiState.update { it.copy(editCutEndIdx = hit) }
+                    }
+                }
+            }
+            TrackEditTool.MOVE_VERTEX -> {
+                val selected = st.editSelectedVertexIndex
+                if (selected == null) {
+                    val hit = TrackEditorEngine.findNearestVertexIndex(current, lat, lng, maxRadiusMeters = 45.0)
+                    if (hit != null) {
+                        _uiState.update { it.copy(editSelectedVertexIndex = hit) }
+                    } else {
+                        _commands.tryEmit(UiCommand.ShowMessage("Нажмите ближе к точке трека"))
+                    }
+                } else {
+                    pushEditUndo(current, added)
+                    val updated = TrackEditorEngine.moveVertex(current, selected, lat, lng)
+                    _uiState.update {
+                        it.copy(
+                            editTrackDraftPoints = updated,
+                            editUndoStackSize = editUndoStack.size,
+                            editSelectedVertexIndex = null
+                        )
+                    }
+                }
+            }
             TrackEditTool.ADD_AUTO -> {
                 pushEditUndo(current, added)
                 val (updated, insertedIdx) = TrackEditorEngine.insertWaypointAtBestSegment(current, lat, lng)
@@ -1027,29 +1173,12 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
             }
-            TrackEditTool.ADD_CHAIN -> {
-                pushEditUndo(current, added)
-                val anchorIdx = st.editSelectedVertexIndex
-                val (updated, insertedIdx) = if (anchorIdx != null) {
-                    TrackEditorEngine.insertWaypointAfterIndex(current, anchorIdx, lat, lng)
-                } else {
-                    TrackEditorEngine.insertWaypointAtBestSegment(current, lat, lng)
-                }
-                _uiState.update {
-                    it.copy(
-                        editTrackDraftPoints = updated,
-                        editAddedWaypoints = added + (lat to lng),
-                        editUndoStackSize = editUndoStack.size,
-                        editSelectedVertexIndex = insertedIdx
-                    )
-                }
-            }
             TrackEditTool.DELETE_NEAREST -> {
-                val (updated, removed) = TrackEditorEngine.removeNearestPoint(current, lat, lng, maxRadiusMeters = 60.0)
+                val (updated, removed) = TrackEditorEngine.removeNearestPoint(current, lat, lng, maxRadiusMeters = 28.0)
                 if (removed) {
                     pushEditUndo(current, added)
                     val remainingAdded = added.filterNot { (aLat, aLng) ->
-                        SpeedGradientBuilder.haversineMeters(aLat, aLng, lat, lng) <= 60.0
+                        SpeedGradientBuilder.haversineMeters(aLat, aLng, lat, lng) <= 28.0
                     }
                     _uiState.update {
                         it.copy(
@@ -1060,9 +1189,85 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                     }
                 } else {
-                    _commands.tryEmit(UiCommand.ShowMessage("Нет точки рядом — приблизьте карту"))
+                    _commands.tryEmit(UiCommand.ShowMessage("Нет точки рядом (28 м) — приблизьте карту"))
                 }
             }
+        }
+    }
+
+    fun confirmCutRange() {
+        val st = _uiState.value
+        val a = st.editCutStartIdx ?: return
+        val b = st.editCutEndIdx ?: return
+        val (updated, removed) = TrackEditorEngine.cutRange(st.editTrackDraftPoints, a, b)
+        if (removed <= 0) {
+            _commands.tryEmit(UiCommand.ShowMessage("Нечего вырезать — выберите диапазон шире"))
+            return
+        }
+        pushEditUndo(st.editTrackDraftPoints, st.editAddedWaypoints)
+        _uiState.update {
+            it.copy(
+                editTrackDraftPoints = updated,
+                editUndoStackSize = editUndoStack.size,
+                editCutStartIdx = null,
+                editCutEndIdx = null
+            )
+        }
+        _commands.tryEmit(UiCommand.ShowMessage("Вырезано $removed тчк"))
+    }
+
+    fun autoCleanEditorArtifacts() {
+        val st = _uiState.value
+        if (!st.isEditingTrack) return
+        val (cleaned, removed) = TrackSpikeCleaner.cleanSpikes(st.editTrackDraftPoints)
+        if (removed <= 0) {
+            _commands.tryEmit(UiCommand.ShowMessage("Явных игл и выбросов не найдено"))
+            return
+        }
+        pushEditUndo(st.editTrackDraftPoints, st.editAddedWaypoints)
+        _uiState.update {
+            it.copy(
+                editTrackDraftPoints = cleaned,
+                editUndoStackSize = editUndoStack.size,
+                editCutStartIdx = null,
+                editCutEndIdx = null,
+                editSelectedVertexIndex = null
+            )
+        }
+        _commands.tryEmit(UiCommand.ShowMessage("Авто-очистка: убрано $removed тчк (можно «Назад»)"))
+    }
+
+    fun cleanInspectedRideArtifactsOffline() {
+        val st = _uiState.value
+        val ride = st.inspectedRide ?: return
+        val raw = st.inspectedRawPoints
+        if (raw.size < 3) {
+            _commands.tryEmit(UiCommand.ShowMessage("Слишком короткий трек для очистки"))
+            return
+        }
+        val (cleaned, removed) = TrackSpikeCleaner.cleanSpikes(raw)
+        if (removed <= 0) {
+            _commands.tryEmit(UiCommand.ShowMessage("Явных GPS-артефактов не найдено"))
+            return
+        }
+        viewModelScope.launch {
+            val updatedRide = TrackEditorEngine.recomputeRideStats(ride, cleaned)
+            repo.replaceRideTrackPoints(updatedRide, cleaned)
+            _uiState.update { cur ->
+                if (cur.inspectedRide?.id == ride.id) {
+                    cur.copy(
+                        inspectedRide = updatedRide,
+                        inspectedRawPoints = cleaned,
+                        inspectedMatchedPoints = emptyList(),
+                        useMatchedTrackForInspection = false
+                    )
+                } else cur
+            }
+            _commands.tryEmit(
+                UiCommand.ShowMessage(
+                    "Убрано $removed сбойных тчк (${Formatters.distanceKm(updatedRide.distanceMeters)} км · макс ${Formatters.speedKmh(updatedRide.maxSpeedKmh)} км/ч)"
+                )
+            )
         }
     }
 
@@ -1086,7 +1291,9 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
                 editTrackDraftPoints = prevPts,
                 editAddedWaypoints = prevAdded,
                 editUndoStackSize = editUndoStack.size,
-                editSelectedVertexIndex = null
+                editSelectedVertexIndex = null,
+                editCutStartIdx = null,
+                editCutEndIdx = null
             )
         }
     }
@@ -1099,7 +1306,9 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
                 editTrackDraftPoints = emptyList(),
                 editAddedWaypoints = emptyList(),
                 editUndoStackSize = 0,
-                editSelectedVertexIndex = null
+                editSelectedVertexIndex = null,
+                editCutStartIdx = null,
+                editCutEndIdx = null
             )
         }
     }
@@ -1113,7 +1322,7 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         viewModelScope.launch {
-            val smoothed = TrackEditorEngine.subdivideLongSegments(draft, maxSegmentMeters = 22.0)
+            val smoothed = TrackEditorEngine.subdivideLongSegments(draft, maxSegmentMeters = 35.0)
             val updatedRide = TrackEditorEngine.recomputeRideStats(ride, smoothed)
             repo.replaceRideTrackPoints(updatedRide, smoothed)
             editUndoStack.clear()
@@ -1128,7 +1337,9 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
                         editTrackDraftPoints = emptyList(),
                         editAddedWaypoints = emptyList(),
                         editUndoStackSize = 0,
-                        editSelectedVertexIndex = null
+                        editSelectedVertexIndex = null,
+                        editCutStartIdx = null,
+                        editCutEndIdx = null
                     )
                 } else cur
             }
@@ -1369,6 +1580,25 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun editFreezeZone(zone: FreezeZoneEntity) {
+        _uiState.update {
+            it.copy(
+                isPickingFreezeZone = true,
+                sheetDetent = SheetDetent.PEEK,
+                freezeZoneDraft = FreezeZoneDraft(
+                    editingZoneId = zone.id,
+                    name = zone.name,
+                    radiusMeters = zone.radiusMeters
+                ),
+                zoneFocusTarget = zone.latitude to zone.longitude,
+                zoneFocusNonce = it.zoneFocusNonce + 1,
+                mapCenterLat = zone.latitude,
+                mapCenterLng = zone.longitude,
+                cameraMode = CameraMode.FREE
+            )
+        }
+    }
+
     fun updateFreezeZoneDraft(draft: FreezeZoneDraft) {
         _uiState.update { it.copy(freezeZoneDraft = draft) }
     }
@@ -1381,12 +1611,25 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         val st = _uiState.value
         val draft = st.freezeZoneDraft
         viewModelScope.launch {
-            repo.addFreezeZone(
-                name = draft.name,
-                lat = st.mapCenterLat,
-                lng = st.mapCenterLng,
-                radiusMeters = draft.radiusMeters
-            )
+            if (draft.editingZoneId != null) {
+                repo.updateFreezeZone(
+                    FreezeZoneEntity(
+                        id = draft.editingZoneId,
+                        name = draft.name.trim().ifEmpty { "Лифт / Мост" },
+                        latitude = st.mapCenterLat,
+                        longitude = st.mapCenterLng,
+                        radiusMeters = draft.radiusMeters.coerceIn(20.0, 150.0),
+                        enabled = true
+                    )
+                )
+            } else {
+                repo.addFreezeZone(
+                    name = draft.name,
+                    lat = st.mapCenterLat,
+                    lng = st.mapCenterLng,
+                    radiusMeters = draft.radiusMeters
+                )
+            }
             _uiState.update {
                 it.copy(
                     isPickingFreezeZone = false,
@@ -1719,12 +1962,227 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun toggleHidePrivacyZonesOnMap(hide: Boolean) {
+        markFeatureSeen(FeatureBadgeTracker.PRIVACY_MAP_HIDE)
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(hidePrivacyZonesOnMap = hide) }
+        }
+    }
+
+    fun toggleInspectedPrivacyTrimPreview() {
+        _uiState.update { it.copy(inspectedPrivacyTrimPreview = !it.inspectedPrivacyTrimPreview) }
+    }
+
+    fun toggleCrashDetection(enabled: Boolean) {
+        markFeatureSeen(FeatureBadgeTracker.CRASH_DETECTION)
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(crashDetectionEnabled = enabled) }
+        }
+    }
+
+    fun setCrashDetectionSensitivity(sensitivity: String) {
+        markFeatureSeen(FeatureBadgeTracker.CRASH_DETECTION)
+        val clean = when (sensitivity) {
+            "low", "high" -> sensitivity
+            else -> "medium"
+        }
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(crashDetectionSensitivity = clean) }
+        }
+    }
+
+    fun dismissCrashAlert() {
+        _uiState.update { it.copy(activeCrashAlert = null) }
+    }
+
+    fun saveCrashAlertIncident(shareSos: Boolean) {
+        val alert = _uiState.value.activeCrashAlert ?: return
+        _uiState.update { it.copy(activeCrashAlert = null) }
+        viewModelScope.launch {
+            val entity = RideIncidentEntity(
+                rideId = alert.rideId,
+                timestampMs = alert.event.timestampMs,
+                latitude = alert.latitude,
+                longitude = alert.longitude,
+                type = alert.event.type,
+                severity = 3,
+                peakG = alert.event.peakG,
+                speedBeforeKmh = alert.event.speedBeforeKmh,
+                speedAfterKmh = alert.event.speedAfterKmh,
+                isAutoDetected = true,
+                confirmed = true,
+                notes = if (shareSos) "SOS отправлен" else ""
+            )
+            repo.addIncident(entity)
+            alert.rideId?.let { rid ->
+                if (_uiState.value.inspectedRide?.id == rid) {
+                    val fresh = repo.getIncidentsForRide(rid)
+                    _uiState.update { it.copy(inspectedIncidents = fresh) }
+                }
+            }
+            if (shareSos) {
+                IncidentLabels.shareSosLocation(
+                    context = app,
+                    latitude = alert.latitude,
+                    longitude = alert.longitude,
+                    type = alert.event.type,
+                    peakG = alert.event.peakG,
+                    speedBefore = alert.event.speedBeforeKmh
+                )
+            } else {
+                _commands.tryEmit(UiCommand.ShowMessage("Инцидент сохранён"))
+            }
+        }
+    }
+
+    fun openAddIncidentLive() {
+        val st = _uiState.value
+        val pos = st.telemetry.currentPosition
+        val lat = pos?.latitude ?: st.mapCenterLat
+        val lng = pos?.longitude ?: st.mapCenterLng
+        _uiState.update {
+            it.copy(
+                addIncidentDraft = AddIncidentDraft(
+                    rideId = st.inspectedRide?.id,
+                    timestampMs = System.currentTimeMillis(),
+                    latitude = lat,
+                    longitude = lng,
+                    speedKmh = st.telemetry.currentSpeedKmh.takeIf { s -> s > 0.5f },
+                    initialType = "near_miss"
+                )
+            )
+        }
+    }
+
+    fun openAddIncidentAtPoint(lat: Double, lng: Double, rideId: Long? = null, timestampMs: Long = System.currentTimeMillis(), speedKmh: Float? = null) {
+        _uiState.update {
+            it.copy(
+                pendingLongPressTarget = null,
+                addIncidentDraft = AddIncidentDraft(
+                    rideId = rideId,
+                    timestampMs = timestampMs,
+                    latitude = lat,
+                    longitude = lng,
+                    speedKmh = speedKmh,
+                    initialType = "near_miss"
+                )
+            )
+        }
+    }
+
+    fun openAddIncidentForInspectedRide() {
+        val st = _uiState.value
+        val ride = st.inspectedRide ?: return
+        val pts = st.inspectedRawPoints
+        val targetPt = st.inspectedFocusPoint ?: pts.getOrNull(pts.size / 2) ?: pts.firstOrNull()
+        val lat = targetPt?.latitude ?: st.mapCenterLat
+        val lng = targetPt?.longitude ?: st.mapCenterLng
+        val ts = targetPt?.timestampMs ?: ride.startedAtMs
+        _uiState.update {
+            it.copy(
+                addIncidentDraft = AddIncidentDraft(
+                    rideId = ride.id,
+                    timestampMs = ts,
+                    latitude = lat,
+                    longitude = lng,
+                    speedKmh = targetPt?.smoothedSpeedKmh,
+                    initialType = "pothole"
+                )
+            )
+        }
+    }
+
+    fun dismissAddIncidentDialog() {
+        _uiState.update { it.copy(addIncidentDraft = null) }
+    }
+
+    fun saveManualIncident(type: String, severity: Int, notes: String) {
+        val draft = _uiState.value.addIncidentDraft ?: return
+        _uiState.update { it.copy(addIncidentDraft = null) }
+        viewModelScope.launch {
+            repo.addIncident(
+                RideIncidentEntity(
+                    rideId = draft.rideId,
+                    timestampMs = draft.timestampMs,
+                    latitude = draft.latitude,
+                    longitude = draft.longitude,
+                    type = type,
+                    severity = severity,
+                    speedBeforeKmh = draft.speedKmh,
+                    isAutoDetected = false,
+                    confirmed = true,
+                    notes = notes
+                )
+            )
+            draft.rideId?.let { rid ->
+                if (_uiState.value.inspectedRide?.id == rid) {
+                    val fresh = repo.getIncidentsForRide(rid)
+                    _uiState.update { it.copy(inspectedIncidents = fresh) }
+                }
+            }
+            _commands.tryEmit(UiCommand.ShowMessage("Отмечено: ${IncidentLabels.labelFor(type)}"))
+        }
+    }
+
+    fun focusIncidentOnMap(incident: RideIncidentEntity) {
+        val focus = LiveTrackPoint(
+            timestampMs = incident.timestampMs,
+            latitude = incident.latitude,
+            longitude = incident.longitude,
+            altitudeMeters = 0.0,
+            speedKmh = incident.speedBeforeKmh ?: 0f,
+            smoothedSpeedKmh = incident.speedBeforeKmh ?: 0f,
+            bearingDeg = 0f,
+            accuracyMeters = 5f
+        )
+        _uiState.update {
+            it.copy(
+                inspectedFocusPoint = focus,
+                focusCameraNonce = it.focusCameraNonce + 1
+            )
+        }
+    }
+
+    fun deleteIncident(incident: RideIncidentEntity) {
+        viewModelScope.launch {
+            repo.deleteIncident(incident.id)
+            incident.rideId?.let { rid ->
+                if (_uiState.value.inspectedRide?.id == rid) {
+                    val fresh = repo.getIncidentsForRide(rid)
+                    _uiState.update { it.copy(inspectedIncidents = fresh) }
+                }
+            }
+            _commands.tryEmit(UiCommand.ShowMessage("Инцидент удалён"))
+        }
+    }
+
     fun openPrivacyZonePicker() {
         _uiState.update {
             it.copy(
                 isPickingPrivacyZone = true,
                 sheetDetent = SheetDetent.PEEK,
                 privacyZoneDraft = PrivacyZoneDraft(),
+                cameraMode = CameraMode.FREE
+            )
+        }
+    }
+
+    fun editPrivacyZone(zone: PrivacyZoneEntity) {
+        _uiState.update {
+            it.copy(
+                isPickingPrivacyZone = true,
+                sheetDetent = SheetDetent.PEEK,
+                privacyZoneDraft = PrivacyZoneDraft(
+                    editingZoneId = zone.id,
+                    name = zone.name,
+                    radiusMeters = zone.radiusMeters,
+                    trimStart = zone.trimStart,
+                    trimEnd = zone.trimEnd
+                ),
+                zoneFocusTarget = zone.latitude to zone.longitude,
+                zoneFocusNonce = it.zoneFocusNonce + 1,
+                mapCenterLat = zone.latitude,
+                mapCenterLng = zone.longitude,
                 cameraMode = CameraMode.FREE
             )
         }
@@ -1742,14 +2200,29 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
         val st = _uiState.value
         val draft = st.privacyZoneDraft
         viewModelScope.launch {
-            repo.addPrivacyZone(
-                name = draft.name,
-                lat = st.mapCenterLat,
-                lng = st.mapCenterLng,
-                radiusMeters = draft.radiusMeters,
-                trimStart = draft.trimStart,
-                trimEnd = draft.trimEnd
-            )
+            if (draft.editingZoneId != null) {
+                repo.updatePrivacyZone(
+                    PrivacyZoneEntity(
+                        id = draft.editingZoneId,
+                        name = draft.name.trim().ifEmpty { "Зона" },
+                        latitude = st.mapCenterLat,
+                        longitude = st.mapCenterLng,
+                        radiusMeters = draft.radiusMeters.coerceIn(50.0, 2000.0),
+                        trimStart = draft.trimStart,
+                        trimEnd = draft.trimEnd,
+                        enabled = true
+                    )
+                )
+            } else {
+                repo.addPrivacyZone(
+                    name = draft.name,
+                    lat = st.mapCenterLat,
+                    lng = st.mapCenterLng,
+                    radiusMeters = draft.radiusMeters,
+                    trimStart = draft.trimStart,
+                    trimEnd = draft.trimEnd
+                )
+            }
             _uiState.update {
                 it.copy(
                     isPickingPrivacyZone = false,
@@ -1909,12 +2382,19 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
             val pts = repo.getTrackPointsForRide(ride.id)
             val matched = OsrmMapMatcher.decodeTrackPoints(freshRide.matchedTrackJson).orEmpty()
             val plays = repo.getTrackPlaysForRide(ride.id)
+            val incidents = repo.getIncidentsForRide(ride.id)
+            val enabledZones = repo.getEnabledPrivacyZones()
+            val trimStats = PrivacyTrimmer.trimTrackWithStats(pts, enabledZones)
+            val trimmedCount = trimStats.trimmedStartCount + trimStats.trimmedEndCount
             _uiState.update {
                 it.copy(
                     inspectedRide = freshRide,
                     inspectedRawPoints = pts,
                     inspectedMatchedPoints = matched,
                     inspectedTrackPlays = plays,
+                    inspectedIncidents = incidents,
+                    inspectedPrivacyTrimPreview = false,
+                    inspectedPrivacyTrimmedCount = trimmedCount,
                     inspectedScrubFraction = null,
                     inspectedFocusPoint = null,
                     useMatchedTrackForInspection = false,
@@ -1966,6 +2446,9 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
                 inspectedRawPoints = emptyList(),
                 inspectedMatchedPoints = emptyList(),
                 inspectedTrackPlays = emptyList(),
+                inspectedIncidents = emptyList(),
+                inspectedPrivacyTrimPreview = false,
+                inspectedPrivacyTrimmedCount = 0,
                 inspectedScrubFraction = null,
                 inspectedFocusPoint = null,
                 isExpandedChartsOpen = false
@@ -1984,21 +2467,31 @@ class VoltTrackViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun exportInspectedGpx() {
         val ride = _uiState.value.inspectedRide ?: return
-        val pts = _uiState.value.inspectedDisplayPoints
+        val pts = _uiState.value.inspectedRawPoints
         viewModelScope.launch {
             val zones = repo.getEnabledPrivacyZones()
+            val trim = PrivacyTrimmer.trimTrackWithStats(pts, zones)
+            val trimmedTotal = trim.trimmedStartCount + trim.trimmedEndCount
             val gpx = RideExporter.buildGpx(ride, pts, zones)
             RideExporter.shareExportFile(app, "flowride_ride_${ride.id}.gpx", "application/gpx+xml", gpx)
+            if (trimmedTotal > 0) {
+                _commands.tryEmit(UiCommand.ShowMessage("GPX: обрезано $trimmedTotal тчк в приватной зоне"))
+            }
         }
     }
 
     fun exportInspectedGeoJson() {
         val ride = _uiState.value.inspectedRide ?: return
-        val pts = _uiState.value.inspectedDisplayPoints
+        val pts = _uiState.value.inspectedRawPoints
         viewModelScope.launch {
             val zones = repo.getEnabledPrivacyZones()
+            val trim = PrivacyTrimmer.trimTrackWithStats(pts, zones)
+            val trimmedTotal = trim.trimmedStartCount + trim.trimmedEndCount
             val geoJson = RideExporter.buildGeoJson(ride, pts, zones)
             RideExporter.shareExportFile(app, "flowride_ride_${ride.id}.geojson", "application/geo+json", geoJson)
+            if (trimmedTotal > 0) {
+                _commands.tryEmit(UiCommand.ShowMessage("GeoJSON: обрезано $trimmedTotal тчк в приватной зоне"))
+            }
         }
     }
 

@@ -41,6 +41,7 @@ import xyz.x91m0n.volttrack.ui.theme.VoltTypography
 import java.util.Locale
 
 data class PrivacyZoneDraft(
+    val editingZoneId: Long? = null,
     val name: String = "Дом",
     val radiusMeters: Double = 300.0,
     val trimStart: Boolean = true,
@@ -69,7 +70,7 @@ fun PrivacyZonePickerOverlay(
             borderColor = palette.accent.copy(alpha = 0.6f)
         ) {
             Text(
-                text = "Двигайте карту, чтобы выбрать центр зоны",
+                text = "Двигайте карту или нажмите на нужную точку",
                 style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.SemiBold),
                 color = palette.textPrimary
             )
@@ -124,7 +125,10 @@ fun PrivacyZonePickerOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Новая приватная зона", style = VoltMaterialTypography.titleLarge)
+                    Text(
+                        if (draft.editingZoneId != null) "Редактировать зону" else "Новая приватная зона",
+                        style = VoltMaterialTypography.titleLarge
+                    )
                     TnumText(
                         text = String.format(Locale.US, "%.4f, %.4f", mapCenterLat, mapCenterLng),
                         style = VoltTypography.labelMicro,

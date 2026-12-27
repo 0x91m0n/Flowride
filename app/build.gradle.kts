@@ -14,8 +14,8 @@ android {
         applicationId = "xyz.x91m0n.volttrack"
         minSdk = 29
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.8.0"
+        versionCode = 12
+        versionName = "1.9.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

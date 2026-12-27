@@ -51,12 +51,14 @@ class ScooterImuEngine {
     private val vertSqWindow = ArrayDeque<Pair<Long, Float>>()   // 1s vertical vibration
     private val motionSqWindow = ArrayDeque<Pair<Long, Float>>() // 5s 3D motion energy
 
-    // Impact / crash detection
+    // Impact / pothole & multi-stage crash detection
+    val crashDetector = CrashDetector()
     private var lastWindowPeakShockG: Float = 0f
     private var rideMaxShockG: Float = 0f
     private var rideImpactCount: Int = 0
     private var lastImpactMs: Long = 0L
     private var pendingImpactG: Float? = null
+    private var pendingCrashEvent: DetectedCrashEvent? = null
 
     // Barometer
     private var hasBarometer: Boolean = false
@@ -85,6 +87,8 @@ class ScooterImuEngine {
             rideImpactCount = 0
             lastWindowPeakShockG = 0f
             pendingImpactG = null
+            pendingCrashEvent = null
+            crashDetector.reset()
             basePressureHpa = latestPressureHpa
             baroAltitudeDeltaM = null
         }
@@ -96,6 +100,8 @@ class ScooterImuEngine {
         rideImpactCount = 0
         lastWindowPeakShockG = 0f
         pendingImpactG = null
+        pendingCrashEvent = null
+        crashDetector.reset()
         basePressureHpa = latestPressureHpa
         baroAltitudeDeltaM = null
     }
@@ -180,6 +186,9 @@ class ScooterImuEngine {
                 rideImpactCount++
                 pendingImpactG = magG
             }
+            crashDetector.onSample(magG, gx, gy, gz, currentSpeedKmh, nowMs)?.let { crashEv ->
+                pendingCrashEvent = crashEv
+            }
         }
 
         // 4. Direct handlebar-mounted G-meter axes (only when mount mode is active & calibrated)
@@ -261,6 +270,12 @@ class ScooterImuEngine {
         val g = pendingImpactG
         pendingImpactG = null
         return g
+    }
+
+    fun consumeCrashEvent(): DetectedCrashEvent? {
+        val ev = pendingCrashEvent
+        pendingCrashEvent = null
+        return ev
     }
 
     fun snapshot(nowMs: Long = System.currentTimeMillis()): ImuLiveSnapshot {

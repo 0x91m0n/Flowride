@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Route
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -59,6 +60,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.x91m0n.volttrack.ble.HealthConnectHrSync
 import xyz.x91m0n.volttrack.domain.Formatters
+import xyz.x91m0n.volttrack.domain.RideMusicStats
 import xyz.x91m0n.volttrack.domain.model.TrackingStatus
 import xyz.x91m0n.volttrack.map.RiderMarkerBitmaps
 import xyz.x91m0n.volttrack.map.ScooterMapView
@@ -71,6 +73,8 @@ import xyz.x91m0n.volttrack.ui.UiCommand
 import xyz.x91m0n.volttrack.ui.VoltTrackViewModel
 import xyz.x91m0n.volttrack.ui.components.MarkdownReleaseNotes
 import xyz.x91m0n.volttrack.ui.components.SnowfallOverlay
+import xyz.x91m0n.volttrack.ui.screens.AddIncidentDialog
+import xyz.x91m0n.volttrack.ui.screens.CrashAlertDialog
 import xyz.x91m0n.volttrack.ui.screens.DashModeScreen
 import xyz.x91m0n.volttrack.ui.screens.DragModeScreen
 import xyz.x91m0n.volttrack.ui.screens.ExpandedChartsOverlay
@@ -114,6 +118,8 @@ class MainActivity : ComponentActivity() {
 
             BackHandler(enabled = true) {
                 when {
+                    state.activeCrashAlert != null -> viewModel.dismissCrashAlert()
+                    state.addIncidentDraft != null -> viewModel.dismissAddIncidentDialog()
                     state.voltageModal != null -> viewModel.dismissVoltageModal()
                     state.isCalibratingSuspension -> viewModel.closeSuspensionCalibration()
                     state.isExpandedChartsOpen -> viewModel.closeExpandedCharts()
@@ -363,6 +369,9 @@ class MainActivity : ComponentActivity() {
                             draftPrivacyZone = state.draftPrivacyCircle,
                             freezeZones = state.mapFreezeZones,
                             draftFreezeZone = state.draftFreezeCircle,
+                            isPickingZone = state.isPickingPrivacyZone || state.isPickingFreezeZone || state.isEditingTrack,
+                            zoneFocusTarget = state.zoneFocusTarget,
+                            zoneFocusNonce = state.zoneFocusNonce,
                             impactPins = state.inspectedImpactPins,
                             showHeatmap = state.showHeatmap,
                             heatmapStyleMode = state.profile.heatmapStyleMode,
@@ -409,6 +418,9 @@ class MainActivity : ComponentActivity() {
                             draftPrivacyZone = state.draftPrivacyCircle,
                             freezeZones = state.mapFreezeZones,
                             draftFreezeZone = state.draftFreezeCircle,
+                            isPickingZone = state.isPickingPrivacyZone || state.isPickingFreezeZone || state.isEditingTrack,
+                            zoneFocusTarget = state.zoneFocusTarget,
+                            zoneFocusNonce = state.zoneFocusNonce,
                             impactPins = state.inspectedImpactPins,
                             showHeatmap = state.showHeatmap,
                             heatmapStyleMode = state.profile.heatmapStyleMode,
@@ -424,6 +436,8 @@ class MainActivity : ComponentActivity() {
                                 state.editTrackDraftPoints.map { it.latitude to it.longitude }
                             },
                             editAddedVertices = state.editAddedWaypoints,
+                            editSelectedPoint = state.editSelectedPointCoord,
+                            editCutPreviewCoords = state.editCutPreviewCoords,
                             isReplayingRide = state.isReplayingRide,
                             replayPosition = state.replayFrame?.point,
                             replaySpeedKmh = state.replayFrame?.point?.smoothedSpeedKmh ?: 0f,
@@ -483,8 +497,13 @@ class MainActivity : ComponentActivity() {
                             totalPointsCount = state.editTrackDraftPoints.size,
                             addedWaypointsCount = state.editAddedWaypoints.size,
                             undoStackSize = state.editUndoStackSize,
+                            cutPreviewCount = state.editCutCount,
+                            hasCutStartSelected = state.editCutStartIdx != null,
+                            hasMoveVertexSelected = state.editSelectedVertexIndex != null,
                             onSelectTool = viewModel::setTrackEditTool,
                             onAddAtCenter = viewModel::addWaypointAtMapCenter,
+                            onConfirmCutRange = viewModel::confirmCutRange,
+                            onAutoCleanArtifacts = viewModel::autoCleanEditorArtifacts,
                             onUndo = viewModel::undoTrackEdit,
                             onCancel = viewModel::cancelTrackEditing,
                             onSave = viewModel::saveTrackEdits
@@ -594,6 +613,21 @@ class MainActivity : ComponentActivity() {
                                             modifier = Modifier.weight(1f)
                                         )
                                         OledActionButton(
+                                            text = "",
+                                            icon = Icons.Rounded.WarningAmber,
+                                            containerColor = palette.surfaceElevated,
+                                            contentColor = palette.warning,
+                                            borderColor = palette.warning.copy(alpha = 0.6f),
+                                            onClick = {
+                                                viewModel.openAddIncidentAtPoint(
+                                                    lat = tLat,
+                                                    lng = tLng,
+                                                    rideId = state.inspectedRide?.id
+                                                )
+                                            },
+                                            minHeight = 36.dp
+                                        )
+                                        OledActionButton(
                                             text = "Поехали",
                                             onClick = { viewModel.buildRouteTo(tLat, tLng, "Точка на карте") },
                                             minHeight = 36.dp
@@ -617,8 +651,12 @@ class MainActivity : ComponentActivity() {
                             }
 
                             if (inspected != null && state.isReplayingRide) {
+                                val replayTrack = state.replayFrame?.point?.timestampMs?.let { ts ->
+                                    RideMusicStats.findTrackAtTimestamp(state.inspectedTrackPlays, ts)
+                                }
                                 RideReplayBar(
                                     frame = state.replayFrame,
+                                    currentTrackPlay = replayTrack,
                                     isPlaying = state.isReplayPlaying,
                                     speedMultiplier = state.replaySpeedMultiplier,
                                     followCamera = state.replayFollowCamera,
@@ -635,18 +673,26 @@ class MainActivity : ComponentActivity() {
                                         ride = inspected,
                                         points = state.inspectedDisplayPoints,
                                         trackPlays = state.inspectedTrackPlays,
+                                        incidents = state.inspectedIncidents,
                                         showBatteryMetrics = state.profile.showBatteryMetrics,
                                         hasMatchedTrack = state.inspectedMatchedPoints.size >= 2,
                                         useMatchedTrack = state.useMatchedTrackForInspection,
                                         isSnappingToRoads = state.isSnappingToRoads,
                                         isSyncingHealthConnectHr = state.isSyncingHealthConnectHr,
+                                        privacyTrimmedCount = state.inspectedPrivacyTrimmedCount,
+                                        privacyTrimActive = state.profile.hidePrivacyZonesOnMap || state.inspectedPrivacyTrimPreview,
+                                        onTogglePrivacyTrimPreview = viewModel::toggleInspectedPrivacyTrimPreview,
                                         scrubFraction = state.inspectedScrubFraction,
                                         webhookConfigured = state.profile.webhookUrl.isNotBlank(),
                                         onToggleMatchedTrack = viewModel::toggleInspectedMatchedTrack,
                                         onSnapToRoads = viewModel::snapInspectedRideToRoads,
+                                        onCleanArtifactsOffline = viewModel::cleanInspectedRideArtifactsOffline,
                                         onSyncHeartRateFromHealthConnect = viewModel::syncInspectedRideHeartRateFromHealthConnect,
                                         onScrubFractionChange = viewModel::onScrubFractionChange,
                                         onFocusTrackPlay = viewModel::focusTrackPlayOnMap,
+                                        onAddIncident = viewModel::openAddIncidentForInspectedRide,
+                                        onFocusIncident = viewModel::focusIncidentOnMap,
+                                        onDeleteIncident = viewModel::deleteIncident,
                                         onUpdateRideMeta = viewModel::updateInspectedRideMeta,
                                         onSharePngCard = viewModel::shareInspectedPngCard,
                                         onStartReplay = viewModel::openRideReplay,
@@ -675,6 +721,7 @@ class MainActivity : ComponentActivity() {
                                     onShortTapStopHint = { viewModel.showMessage("Удерживайте кнопку «Стоп» для завершения") },
                                     onToggleMountMode = viewModel::setPhoneMountMode,
                                     onCalibrateMount = viewModel::calibratePhoneMount,
+                                    onAddIncident = viewModel::openAddIncidentLive,
                                     historyContent = {
                                         HistoryTabContent(
                                             rides = state.rides,
@@ -763,11 +810,16 @@ class MainActivity : ComponentActivity() {
                                             onToggleKeepScreenOn = viewModel::toggleKeepScreenOn,
                                             onSaveWebhook = viewModel::saveWebhook,
                                             onOpenPrivacyZonePicker = viewModel::openPrivacyZonePicker,
+                                            onEditPrivacyZone = viewModel::editPrivacyZone,
                                             onTogglePrivacyZone = viewModel::togglePrivacyZone,
                                             onDeletePrivacyZone = viewModel::deletePrivacyZone,
+                                            onToggleHidePrivacyZonesOnMap = viewModel::toggleHidePrivacyZonesOnMap,
                                             onOpenFreezeZonePicker = viewModel::openFreezeZonePicker,
+                                            onEditFreezeZone = viewModel::editFreezeZone,
                                             onToggleFreezeZone = viewModel::toggleFreezeZone,
                                             onDeleteFreezeZone = viewModel::deleteFreezeZone,
+                                            onToggleCrashDetection = viewModel::toggleCrashDetection,
+                                            onSetCrashDetectionSensitivity = viewModel::setCrashDetectionSensitivity,
                                             onSetPhoneMountMode = viewModel::setPhoneMountMode,
                                             onCalibratePhoneMount = viewModel::calibratePhoneMount,
                                             onApplyGraphicsPreset = viewModel::applyGraphicsPreset,
@@ -827,6 +879,10 @@ class MainActivity : ComponentActivity() {
                                 onNext = viewModel::mediaNext,
                                 onSeekTo = viewModel::mediaSeekTo,
                                 onSeekByDelta = viewModel::mediaSeekByDelta,
+                                onSetVolume = viewModel::mediaSetVolume,
+                                onAdjustVolume = viewModel::mediaAdjustVolume,
+                                onToggleMute = viewModel::mediaToggleMute,
+                                onSelectSession = viewModel::mediaSelectSession,
                                 onOpenPlayerApp = viewModel::openMusicApp,
                                 onDismiss = { viewModel.setMusicPlayerExpanded(false) }
                             )
@@ -891,6 +947,23 @@ class MainActivity : ComponentActivity() {
                             profile = state.profile,
                             onConfirm = viewModel::confirmVoltageModal,
                             onDismiss = viewModel::dismissVoltageModal
+                        )
+                    }
+
+                    state.activeCrashAlert?.let { alert ->
+                        CrashAlertDialog(
+                            alert = alert,
+                            onDismissFalseAlarm = viewModel::dismissCrashAlert,
+                            onSaveIncident = { viewModel.saveCrashAlertIncident(shareSos = false) },
+                            onSosShare = { viewModel.saveCrashAlertIncident(shareSos = true) }
+                        )
+                    }
+
+                    state.addIncidentDraft?.let { draft ->
+                        AddIncidentDialog(
+                            draft = draft,
+                            onSave = viewModel::saveManualIncident,
+                            onDismiss = viewModel::dismissAddIncidentDialog
                         )
                     }
 

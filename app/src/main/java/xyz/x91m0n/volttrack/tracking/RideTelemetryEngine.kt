@@ -1,6 +1,7 @@
 package xyz.x91m0n.volttrack.tracking
 
 import xyz.x91m0n.volttrack.data.db.RideEntity
+import xyz.x91m0n.volttrack.domain.TrackSpikeCleaner
 import xyz.x91m0n.volttrack.domain.model.LiveTelemetryState
 import xyz.x91m0n.volttrack.domain.model.LiveTrackPoint
 import xyz.x91m0n.volttrack.domain.model.TrackingStatus
@@ -53,6 +54,7 @@ class RideTelemetryEngine(
     private var isInFreezeZone: Boolean = false
     private var activeFreezeZoneName: String? = null
     private var wasFrozenLastTick: Boolean = false
+    private var freezeExitSettleUntilMs: Long = 0L
     private var gpsSpoofSuspected: Boolean = false
     private var gpsSpoofJumpKm: Double? = null
     private var gnssSatellitesUsed: Int? = null
@@ -62,6 +64,7 @@ class RideTelemetryEngine(
     private var rideMaxLeanAngleDeg: Float = 0f
 
     private val speedWindow = ArrayDeque<Float>(smoothingWindowSize)
+    private val rawAltitudeWindow = ArrayDeque<Double>(5)
     private val trackPoints = mutableListOf<LiveTrackPoint>()
     private val speedHistory = mutableListOf<Float>()
     private val altitudeHistory = mutableListOf<Float>()
@@ -260,8 +263,16 @@ class RideTelemetryEngine(
         if (gnssSatellitesUsed != null) {
             this.gnssSatellitesUsed = gnssSatellitesUsed
         }
-        if (altitudeMeters != 0.0) {
-            currentAltitudeMeters = altitudeMeters
+        val filteredAltitude = if (altitudeMeters != 0.0) {
+            if (rawAltitudeWindow.size >= 5) rawAltitudeWindow.removeFirst()
+            rawAltitudeWindow.addLast(altitudeMeters)
+            val sorted = rawAltitudeWindow.sorted()
+            sorted[sorted.size / 2]
+        } else {
+            currentAltitudeMeters ?: 0.0
+        }
+        if (filteredAltitude != 0.0) {
+            currentAltitudeMeters = filteredAltitude
         }
         if (heartRateBpm != null) {
             currentHeartRateBpm = heartRateBpm
@@ -281,10 +292,19 @@ class RideTelemetryEngine(
         if (wasFrozenLastTick && !isFrozen) {
             // Avoid bridging elevator / tunnel gap with a fake jump or bogus distance
             wasFrozenLastTick = false
+            freezeExitSettleUntilMs = timestampMs + 4000L
             lastValidPoint = null
             pendingJumpAnchor = null
             consecutiveJumpCount = 0
             speedWindow.clear()
+        }
+
+        // Wait briefly after exiting a freeze zone until satellite lock settles (<= 22m)
+        if (timestampMs < freezeExitSettleUntilMs && accuracyMeters > 22f &&
+            (status == TrackingStatus.RECORDING || status == TrackingStatus.AUTO_PAUSED)
+        ) {
+            advanceClock(timestampMs)
+            return ProcessResult(null, snapshot())
         }
 
         // Reject noisy GPS fixes from track/distance, but keep map marker responsive on coarse urban fixes (<= 85m)
@@ -351,9 +371,17 @@ class RideTelemetryEngine(
             else -> computedSpeedKmh
         }
 
-        // Reject impossible GPS teleport spikes, allow re-anchor for local moves (<= 1.5 km) or initial stale fix
-        // (indoor 30 km teleports are already blocked upstream by GpsAntiSpoofFilter).
-        if (prev != null && (computedSpeedKmh > maxPlausibleSpeedKmh || rawSpeedKmh > maxPlausibleSpeedKmh)) {
+        // Reject impossible GPS teleport spikes & single-step intersection jumps
+        val plausibleMaxDist = if (prev != null && dtSec in 0.1..4.0) {
+            maxOf(20.0, ((lastSmoothedSpeedKmh / 3.6) + 6.0) * dtSec + accuracyMeters * 0.5)
+        } else {
+            Double.MAX_VALUE
+        }
+        val isSingleStepJump = prev != null && dtSec in 0.1..4.0 &&
+            segmentDistMeters > plausibleMaxDist &&
+            computedSpeedKmh > maxOf(lastSmoothedSpeedKmh + 35f, 68f)
+
+        if (prev != null && (computedSpeedKmh > maxPlausibleSpeedKmh || rawSpeedKmh > maxPlausibleSpeedKmh || isSingleStepJump)) {
             val allowReanchor = segmentDistMeters <= 1500.0 || (trackPoints.size <= 1 && !gpsSpoofSuspected)
             if (!allowReanchor) {
                 return ProcessResult(null, snapshot())
@@ -420,8 +448,17 @@ class RideTelemetryEngine(
             }
         }
 
-        // Drift suppression at traffic lights
-        val effectiveSpeedKmh = if (rawSpeedKmh < driftThresholdKmh) 0f else rawSpeedKmh
+        // Drift suppression at traffic lights (stronger lock when IMU shows no motion)
+        val hasRealImu = latestImuSnapshot.roadRoughnessRms > 0f || imuIsMoving || latestImuSnapshot.hasBarometer
+        val reportedSpeedKmh = reportedSpeedMs?.takeIf { it >= 0f }?.let { it * 3.6f }
+        val isStationaryDrift = if (prev != null && (reportedSpeedKmh == null || reportedSpeedKmh < 4.5f) && rawSpeedKmh < 4.5f) {
+            val imuLock = hasRealImu && !imuIsMoving && segmentDistMeters < maxOf(14.0, accuracyMeters * 1.1)
+            val microJitter = segmentDistMeters < maxOf(2.2, accuracyMeters * 0.42)
+            imuLock || microJitter
+        } else {
+            false
+        }
+        val effectiveSpeedKmh = if (rawSpeedKmh < driftThresholdKmh || isStationaryDrift) 0f else rawSpeedKmh
         if (speedWindow.size >= smoothingWindowSize) {
             speedWindow.removeFirst()
         }
@@ -449,7 +486,7 @@ class RideTelemetryEngine(
         val isMovingSample = effectiveSpeedKmh >= driftThresholdKmh
         if (prev != null && isMovingSample && segmentDistMeters >= 0.5) {
             distanceMeters += segmentDistMeters
-            val altDelta = altitudeMeters - prev.altitudeMeters
+            val altDelta = filteredAltitude - prev.altitudeMeters
             if (altDelta in 0.5..35.0) {
                 elevationGainMeters += altDelta
             } else if (altDelta in -35.0..-0.5) {
@@ -472,7 +509,7 @@ class RideTelemetryEngine(
             timestampMs = timestampMs,
             latitude = latitude,
             longitude = longitude,
-            altitudeMeters = altitudeMeters,
+            altitudeMeters = filteredAltitude,
             speedKmh = effectiveSpeedKmh,
             smoothedSpeedKmh = smoothed,
             bearingDeg = resolvedBearing,
@@ -496,6 +533,41 @@ class RideTelemetryEngine(
         if (shouldAppend) {
             trackPoints.add(point)
             lastValidPoint = point
+            // Online retroactive V-spike scrubber: immediately drop single-point lightning bolts
+            if (trackPoints.size >= 3) {
+                val n = trackPoints.size
+                val a = trackPoints[n - 3]
+                val b = trackPoints[n - 2]
+                val c = trackPoints[n - 1]
+                if (TrackSpikeCleaner.isSpikeVertex(a, b, c)) {
+                    val dAB = SpeedGradientBuilder.haversineMeters(a.latitude, a.longitude, b.latitude, b.longitude)
+                    val dBC = SpeedGradientBuilder.haversineMeters(b.latitude, b.longitude, c.latitude, c.longitude)
+                    val dAC = SpeedGradientBuilder.haversineMeters(a.latitude, a.longitude, c.latitude, c.longitude)
+                    distanceMeters = (distanceMeters - (dAB + dBC - dAC)).coerceAtLeast(0.0)
+                    trackPoints.removeAt(n - 2)
+                    maxSpeedKmh = trackPoints.maxOfOrNull { it.smoothedSpeedKmh } ?: 0f
+                }
+            }
+            // Online multi-point needle scrubber: wipes closing 2..9 pt GPS spurs live
+            TrackSpikeCleaner.findTrailingNeedleStart(trackPoints)?.let { startIdx ->
+                val endIdx = trackPoints.lastIndex
+                if (endIdx > startIdx + 1) {
+                    var removedDist = 0.0
+                    for (k in startIdx until endIdx) {
+                        removedDist += SpeedGradientBuilder.haversineMeters(
+                            trackPoints[k].latitude, trackPoints[k].longitude,
+                            trackPoints[k + 1].latitude, trackPoints[k + 1].longitude
+                        )
+                    }
+                    val shortcutDist = SpeedGradientBuilder.haversineMeters(
+                        trackPoints[startIdx].latitude, trackPoints[startIdx].longitude,
+                        trackPoints[endIdx].latitude, trackPoints[endIdx].longitude
+                    )
+                    repeat(endIdx - startIdx - 1) { trackPoints.removeAt(startIdx + 1) }
+                    distanceMeters = (distanceMeters - (removedDist - shortcutDist)).coerceAtLeast(0.0)
+                    maxSpeedKmh = trackPoints.maxOfOrNull { it.smoothedSpeedKmh } ?: 0f
+                }
+            }
         } else if (lastValidPoint == null) {
             lastValidPoint = point
         }
@@ -597,6 +669,7 @@ class RideTelemetryEngine(
         hrCount = 0
         maxHeartRateBpm = null
         speedWindow.clear()
+        rawAltitudeWindow.clear()
         trackPoints.clear()
         speedHistory.clear()
         altitudeHistory.clear()
@@ -606,6 +679,7 @@ class RideTelemetryEngine(
         isInFreezeZone = false
         activeFreezeZoneName = null
         wasFrozenLastTick = false
+        freezeExitSettleUntilMs = 0L
         roughnessSum = 0.0
         roughnessCount = 0
         rideMaxLeanAngleDeg = 0f

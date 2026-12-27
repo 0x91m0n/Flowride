@@ -12,6 +12,9 @@ object FeatureBadgeTracker {
     const val SUSPENSION_CALIBRATION = "v18_suspension_cal"
     const val FREEZE_ZONES = "v18_freeze_zones"
     const val IMU_MOUNT_MODE = "v18_imu_mode"
+    const val CRASH_DETECTION = "v19_crash_detection"
+    const val PRIVACY_MAP_HIDE = "v19_privacy_map_hide"
+    const val MUSIC_PRO = "v19_music_pro"
 
     fun loadSeen(context: Context): Set<String> =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

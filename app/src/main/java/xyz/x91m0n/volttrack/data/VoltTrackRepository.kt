@@ -8,6 +8,7 @@ import xyz.x91m0n.volttrack.data.db.FreezeZoneEntity
 import xyz.x91m0n.volttrack.data.db.MaintenanceItemEntity
 import xyz.x91m0n.volttrack.data.db.PrivacyZoneEntity
 import xyz.x91m0n.volttrack.data.db.RideEntity
+import xyz.x91m0n.volttrack.data.db.RideIncidentEntity
 import xyz.x91m0n.volttrack.data.db.RideTrackPlayEntity
 import xyz.x91m0n.volttrack.data.db.ScooterProfileEntity
 import xyz.x91m0n.volttrack.data.db.TrackPointEntity
@@ -21,6 +22,7 @@ class VoltTrackRepository(private val db: VoltTrackDatabase) {
     private val profileDao = db.scooterProfileDao()
     private val privacyZoneDao = db.privacyZoneDao()
     private val freezeZoneDao = db.freezeZoneDao()
+    private val incidentDao = db.incidentDao()
 
     val profileFlow: Flow<ScooterProfileEntity> = profileDao.observeProfile()
         .map { it ?: ScooterProfileEntity() }
@@ -31,6 +33,7 @@ class VoltTrackRepository(private val db: VoltTrackDatabase) {
     val maintenanceItemsFlow: Flow<List<MaintenanceItemEntity>> = maintenanceDao.observeAll()
     val privacyZonesFlow: Flow<List<PrivacyZoneEntity>> = privacyZoneDao.observeAll()
     val freezeZonesFlow: Flow<List<FreezeZoneEntity>> = freezeZoneDao.observeAll()
+    val incidentsFlow: Flow<List<RideIncidentEntity>> = incidentDao.observeAll()
 
     val totalOdometerKmFlow: Flow<Double> = combine(
         profileFlow,
@@ -73,7 +76,7 @@ class VoltTrackRepository(private val db: VoltTrackDatabase) {
 
     suspend fun getAllPrivacyZonesOnce(): List<PrivacyZoneEntity> = privacyZoneDao.getAllOnce()
 
-    suspend fun getHeatmapTracks(maxPointsPerRide: Int = 180): List<List<LiveTrackPoint>> {
+    suspend fun getHeatmapTracks(maxPointsPerRide: Int = 240): List<List<LiveTrackPoint>> {
         val finishedIds = rideDao.getAllRidesOnce()
             .filter { it.endedAtMs != null && !it.isMock }
             .map { it.id }
@@ -82,43 +85,32 @@ class VoltTrackRepository(private val db: VoltTrackDatabase) {
         val byRide = rideDao.getAllTrackPoints()
             .filter { it.rideId in finishedIds }
             .groupBy { it.rideId }
-        return byRide.values.mapNotNull { pts ->
-            if (pts.size < 2) return@mapNotNull null
-            val step = ((pts.size - 1) / maxPointsPerRide.coerceAtLeast(2)).coerceAtLeast(1)
+        return byRide.values.mapNotNull { rawPts ->
+            if (rawPts.size < 2) return@mapNotNull null
+            val fullPts = rawPts.map { p ->
+                LiveTrackPoint(
+                    timestampMs = p.timestampMs,
+                    latitude = p.latitude,
+                    longitude = p.longitude,
+                    altitudeMeters = p.altitudeMeters,
+                    speedKmh = p.speedKmh,
+                    smoothedSpeedKmh = p.smoothedSpeedKmh,
+                    bearingDeg = p.bearingDeg,
+                    accuracyMeters = p.accuracyMeters,
+                    heartRateBpm = p.heartRateBpm
+                )
+            }
+            val cleaned = xyz.x91m0n.volttrack.domain.TrackSpikeCleaner.cleanSpikes(fullPts).first
+            if (cleaned.size < 2) return@mapNotNull null
+            val step = ((cleaned.size - 1) / maxPointsPerRide.coerceAtLeast(2)).coerceAtLeast(1)
             val sampled = ArrayList<LiveTrackPoint>()
             var idx = 0
-            while (idx < pts.size) {
-                val p = pts[idx]
-                sampled.add(
-                    LiveTrackPoint(
-                        timestampMs = p.timestampMs,
-                        latitude = p.latitude,
-                        longitude = p.longitude,
-                        altitudeMeters = p.altitudeMeters,
-                        speedKmh = p.speedKmh,
-                        smoothedSpeedKmh = p.smoothedSpeedKmh,
-                        bearingDeg = p.bearingDeg,
-                        accuracyMeters = p.accuracyMeters,
-                        heartRateBpm = p.heartRateBpm
-                    )
-                )
+            while (idx < cleaned.size) {
+                sampled.add(cleaned[idx])
                 idx += step
             }
-            val last = pts.last()
-            if (sampled.last().timestampMs != last.timestampMs) {
-                sampled.add(
-                    LiveTrackPoint(
-                        timestampMs = last.timestampMs,
-                        latitude = last.latitude,
-                        longitude = last.longitude,
-                        altitudeMeters = last.altitudeMeters,
-                        speedKmh = last.speedKmh,
-                        smoothedSpeedKmh = last.smoothedSpeedKmh,
-                        bearingDeg = last.bearingDeg,
-                        accuracyMeters = last.accuracyMeters,
-                        heartRateBpm = last.heartRateBpm
-                    )
-                )
+            if (sampled.last().timestampMs != cleaned.last().timestampMs) {
+                sampled.add(cleaned.last())
             }
             sampled
         }
@@ -392,7 +384,26 @@ class VoltTrackRepository(private val db: VoltTrackDatabase) {
         freezeZoneDao.update(zone.copy(enabled = !zone.enabled))
     }
 
+    suspend fun updateFreezeZone(zone: FreezeZoneEntity) {
+        freezeZoneDao.update(zone)
+    }
+
     suspend fun deleteFreezeZone(zone: FreezeZoneEntity) {
         freezeZoneDao.delete(zone)
     }
+
+    fun observeIncidentsForRide(rideId: Long): Flow<List<RideIncidentEntity>> =
+        incidentDao.observeForRide(rideId)
+
+    suspend fun getIncidentsForRide(rideId: Long): List<RideIncidentEntity> =
+        incidentDao.getForRide(rideId)
+
+    suspend fun addIncident(incident: RideIncidentEntity): Long =
+        incidentDao.insert(incident)
+
+    suspend fun updateIncident(incident: RideIncidentEntity) =
+        incidentDao.update(incident)
+
+    suspend fun deleteIncident(id: Long) =
+        incidentDao.deleteById(id)
 }

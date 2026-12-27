@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.rounded.AltRoute
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditLocationAlt
@@ -37,7 +38,11 @@ import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -60,9 +65,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import xyz.x91m0n.volttrack.data.db.RideEntity
+import xyz.x91m0n.volttrack.data.db.RideIncidentEntity
 import xyz.x91m0n.volttrack.data.db.RideTrackPlayEntity
 import xyz.x91m0n.volttrack.domain.Formatters
 import xyz.x91m0n.volttrack.domain.RideAnalytics
+import xyz.x91m0n.volttrack.domain.RideMusicStats
 import xyz.x91m0n.volttrack.domain.StatsPeriod
 import xyz.x91m0n.volttrack.domain.model.LiveTrackPoint
 import xyz.x91m0n.volttrack.ui.components.MetricAreaChart
@@ -487,18 +494,26 @@ fun RideDetailSheet(
     ride: RideEntity,
     points: List<LiveTrackPoint>,
     trackPlays: List<RideTrackPlayEntity>,
+    incidents: List<RideIncidentEntity> = emptyList(),
     showBatteryMetrics: Boolean,
     hasMatchedTrack: Boolean,
     useMatchedTrack: Boolean,
     isSnappingToRoads: Boolean,
     isSyncingHealthConnectHr: Boolean,
+    privacyTrimmedCount: Int = 0,
+    privacyTrimActive: Boolean = false,
+    onTogglePrivacyTrimPreview: () -> Unit = {},
     scrubFraction: Float?,
     webhookConfigured: Boolean,
     onToggleMatchedTrack: (Boolean) -> Unit,
     onSnapToRoads: () -> Unit,
+    onCleanArtifactsOffline: () -> Unit = {},
     onSyncHeartRateFromHealthConnect: () -> Unit,
     onScrubFractionChange: (Float?) -> Unit,
     onFocusTrackPlay: (RideTrackPlayEntity) -> Unit,
+    onAddIncident: () -> Unit = {},
+    onFocusIncident: (RideIncidentEntity) -> Unit = {},
+    onDeleteIncident: (RideIncidentEntity) -> Unit = {},
     onUpdateRideMeta: (title: String, notes: String) -> Unit,
     onSharePngCard: () -> Unit,
     onStartReplay: () -> Unit = {},
@@ -967,21 +982,87 @@ fun RideDetailSheet(
             }
         }
 
-        if (ride.impactCount > 0 || (ride.maxShockG != null && ride.maxShockG >= 2.5f)) {
-            OledCard(modifier = Modifier.fillMaxWidth(), borderColor = palette.danger.copy(alpha = 0.6f)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("УДАРЫ / ЯМЫ НА ТРЕКЕ", style = VoltTypography.labelMicro.copy(fontWeight = FontWeight.Bold), color = palette.danger)
-                    TnumText(
-                        text = "шт: ${ride.impactCount}${ride.maxShockG?.let { " · пик %.1fG".format(java.util.Locale.US, it) } ?: ""}",
-                        style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold),
-                        color = palette.danger
+        if (ride.impactCount > 0 || (ride.maxShockG != null && ride.maxShockG >= 2.5f) || incidents.isNotEmpty()) {
+            OledCard(modifier = Modifier.fillMaxWidth(), borderColor = palette.danger.copy(alpha = 0.5f)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.WarningAmber, null, tint = palette.danger, modifier = Modifier.size(15.dp))
+                            Text("ИНЦИДЕНТЫ И УДАРЫ (${incidents.size})", style = VoltTypography.labelMicro.copy(fontWeight = FontWeight.Bold), color = palette.danger)
+                        }
+                        if (ride.impactCount > 0 || ride.maxShockG != null) {
+                            TnumText(
+                                text = "ударов: ${ride.impactCount}${ride.maxShockG?.let { " · пик %.1fG".format(java.util.Locale.US, it) } ?: ""}",
+                                style = VoltTypography.labelMicro,
+                                color = palette.textSecondary
+                            )
+                        }
+                    }
+                    incidents.forEach { inc ->
+                        val incColor = IncidentLabels.colorFor(inc.type)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.background)
+                                .border(1.dp, incColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                .clickable { onFocusIncident(inc) }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                                Text(
+                                    text = buildString {
+                                        append(IncidentLabels.labelFor(inc.type))
+                                        if (inc.isAutoDetected) append(" (авто)")
+                                    },
+                                    style = VoltTypography.compactMetric.copy(fontWeight = FontWeight.Bold),
+                                    color = incColor
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(Formatters.timeOfDayHms(inc.timestampMs))
+                                        inc.speedBeforeKmh?.let { append(" · ${it.toInt()} км/ч") }
+                                        inc.peakG?.let { append(String.format(java.util.Locale.US, " · %.1fG", it)) }
+                                        if (inc.notes.isNotBlank()) append(" — ${inc.notes}")
+                                    },
+                                    style = VoltTypography.labelMicro,
+                                    color = palette.textSecondary,
+                                    maxLines = 2
+                                )
+                            }
+                            IconButton(onClick = { onDeleteIncident(inc) }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Rounded.DeleteOutline, "Удалить инцидент", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                    OledActionButton(
+                        text = "+ Добавить инцидент",
+                        containerColor = palette.surfaceElevated,
+                        contentColor = palette.warning,
+                        borderColor = palette.warning.copy(alpha = 0.5f),
+                        onClick = onAddIncident,
+                        modifier = Modifier.fillMaxWidth(),
+                        minHeight = 36.dp
                     )
                 }
             }
+        } else {
+            OledActionButton(
+                text = "+ Отметить инцидент / яму на треке",
+                icon = Icons.Rounded.WarningAmber,
+                containerColor = palette.surfaceElevated,
+                contentColor = palette.warning,
+                borderColor = palette.warning.copy(alpha = 0.45f),
+                onClick = onAddIncident,
+                modifier = Modifier.fillMaxWidth(),
+                minHeight = 38.dp
+            )
         }
 
         if (hrSamples.size >= 2) {
@@ -1022,8 +1103,42 @@ fun RideDetailSheet(
             minHeight = 40.dp
         )
 
+        // Privacy Zone quick preview chip when this ride starts/ends inside a privacy zone
+        if (privacyTrimmedCount > 0) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (privacyTrimActive) palette.accent.copy(alpha = 0.14f) else palette.surfaceElevated)
+                    .border(1.dp, if (privacyTrimActive) palette.accent.copy(alpha = 0.6f) else palette.border, RoundedCornerShape(12.dp))
+                    .clickable(onClick = onTogglePrivacyTrimPreview)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        if (privacyTrimActive) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        null,
+                        tint = if (privacyTrimActive) palette.accent else palette.textSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Приватная зона: ${if (privacyTrimActive) "скрыто" else "готово скрыть"} $privacyTrimmedCount тчк",
+                        style = VoltTypography.labelMicro.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (privacyTrimActive) palette.accent else palette.textPrimary
+                    )
+                }
+                Text(
+                    text = if (privacyTrimActive) "Показать" else "Скрыть",
+                    style = VoltTypography.labelMicro.copy(fontWeight = FontWeight.Bold),
+                    color = palette.accent
+                )
+            }
+        }
+
         // Road-snapping controls
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (hasMatchedTrack) {
                 OledActionButton(
                     text = if (useMatchedTrack) "По дорогам ✓" else "По дорогам",
@@ -1044,22 +1159,46 @@ fun RideDetailSheet(
                     modifier = Modifier.weight(1f),
                     minHeight = 40.dp
                 )
-            } else {
                 OledActionButton(
-                    text = if (isSnappingToRoads) "Умная привязка…" else "Умная привязка к дорогам",
-                    icon = Icons.AutoMirrored.Rounded.AltRoute,
+                    text = "",
+                    icon = Icons.Rounded.Refresh,
                     containerColor = palette.surfaceElevated,
-                    contentColor = palette.accent,
+                    contentColor = if (isSnappingToRoads) palette.textSecondary else palette.accent,
                     borderColor = palette.accent.copy(alpha = 0.5f),
                     onClick = { if (!isSnappingToRoads) onSnapToRoads() },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.width(44.dp),
                     minHeight = 40.dp
                 )
+            } else {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OledActionButton(
+                        text = if (isSnappingToRoads) "Привязка…" else "К дорогам",
+                        icon = Icons.AutoMirrored.Rounded.AltRoute,
+                        containerColor = palette.surfaceElevated,
+                        contentColor = palette.accent,
+                        borderColor = palette.accent.copy(alpha = 0.5f),
+                        onClick = { if (!isSnappingToRoads) onSnapToRoads() },
+                        modifier = Modifier.weight(1f),
+                        minHeight = 40.dp
+                    )
+                    OledActionButton(
+                        text = "Очистить артефакты",
+                        icon = Icons.Rounded.AutoFixHigh,
+                        containerColor = palette.surfaceElevated,
+                        contentColor = palette.textPrimary,
+                        borderColor = palette.border,
+                        onClick = onCleanArtifactsOffline,
+                        modifier = Modifier.weight(1.15f),
+                        minHeight = 40.dp
+                    )
+                }
             }
         }
 
-        // Soundtrack played during the ride (exact HH:mm:ss timestamps + listened duration!)
+        // Soundtrack played during the ride (exact HH:mm:ss timestamps + listened duration + speed/distance stats!)
         if (trackPlays.isNotEmpty()) {
+            val trackStats = remember(points, trackPlays) { RideMusicStats.computePerTrackStats(points, trackPlays) }
+            val fastestId = remember(trackStats) { RideMusicStats.fastestTrackId(trackStats) }
             OledCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1073,12 +1212,15 @@ fun RideDetailSheet(
                     trackPlays.forEach { play ->
                         val offsetSec = ((play.startedAtMs - ride.startedAtMs) / 1000L).coerceAtLeast(0L).toInt()
                         val hasCoords = play.latitude != null && play.longitude != null
+                        val st = trackStats[play.id]
+                        val isFastest = play.id == fastestId && trackPlays.size > 1
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
+                                .background(if (isFastest) palette.accent.copy(alpha = 0.1f) else Color.Transparent)
                                 .clickable(enabled = hasCoords) { onFocusTrackPlay(play) }
-                                .padding(vertical = 3.dp, horizontal = 4.dp),
+                                .padding(vertical = 4.dp, horizontal = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1094,6 +1236,13 @@ fun RideDetailSheet(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
+                                    if (isFastest) {
+                                        Text(
+                                            text = "⚡ Быстрый",
+                                            style = VoltTypography.labelMicro.copy(fontWeight = FontWeight.Bold),
+                                            color = palette.accent
+                                        )
+                                    }
                                     if (hasCoords) {
                                         Icon(
                                             Icons.Rounded.LocationOn,
@@ -1108,7 +1257,11 @@ fun RideDetailSheet(
                                         if (play.artist.isNotBlank()) append(play.artist)
                                         if (play.listenedSeconds > 0) {
                                             if (isNotEmpty()) append(" · ")
-                                            append("прослушано ${Formatters.durationSecCompact(play.listenedSeconds)}")
+                                            append(Formatters.durationSecCompact(play.listenedSeconds))
+                                        }
+                                        if (st != null && st.sampleCount >= 2) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append(String.format(java.util.Locale.US, "%.0f км/ч · %.2f км", st.avgSpeedKmh, st.distanceMeters / 1000.0))
                                         }
                                     },
                                     style = VoltTypography.labelMicro,

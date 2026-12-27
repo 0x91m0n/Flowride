@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
@@ -191,11 +192,16 @@ fun SettingsTabContent(
     onToggleKeepScreenOn: (Boolean) -> Unit,
     onSaveWebhook: (url: String, wifiOnly: Boolean) -> Unit,
     onOpenPrivacyZonePicker: () -> Unit,
+    onEditPrivacyZone: (PrivacyZoneEntity) -> Unit = {},
     onTogglePrivacyZone: (PrivacyZoneEntity) -> Unit,
     onDeletePrivacyZone: (PrivacyZoneEntity) -> Unit,
+    onToggleHidePrivacyZonesOnMap: (Boolean) -> Unit = {},
     onOpenFreezeZonePicker: () -> Unit = {},
+    onEditFreezeZone: (FreezeZoneEntity) -> Unit = {},
     onToggleFreezeZone: (FreezeZoneEntity) -> Unit = {},
     onDeleteFreezeZone: (FreezeZoneEntity) -> Unit = {},
+    onToggleCrashDetection: (Boolean) -> Unit = {},
+    onSetCrashDetectionSensitivity: (String) -> Unit = {},
     onSetPhoneMountMode: (String) -> Unit = {},
     onCalibratePhoneMount: () -> Unit = {},
     onApplyGraphicsPreset: (GraphicsPreset) -> Unit = {},
@@ -265,8 +271,10 @@ fun SettingsTabContent(
     val isOsmEngine = profile.mapEngineId != "yandex"
     val isNew: (String) -> Boolean = { id -> id !in seenFeatureIds }
     val hasNewInMap = isNew(FeatureBadgeTracker.GRAPHICS_PRESETS) || isNew(FeatureBadgeTracker.HEATMAP_THERMAL)
-    val hasNewInMarker = isNew(FeatureBadgeTracker.IMU_MOUNT_MODE) || isNew(FeatureBadgeTracker.SUSPENSION_CALIBRATION)
-    val hasNewInWeather = isNew(FeatureBadgeTracker.FREEZE_ZONES)
+    val hasNewInMarker = isNew(FeatureBadgeTracker.IMU_MOUNT_MODE) ||
+        isNew(FeatureBadgeTracker.SUSPENSION_CALIBRATION) ||
+        isNew(FeatureBadgeTracker.CRASH_DETECTION)
+    val hasNewInWeather = isNew(FeatureBadgeTracker.FREEZE_ZONES) || isNew(FeatureBadgeTracker.PRIVACY_MAP_HIDE)
     val hasNewInBattery = isNew(FeatureBadgeTracker.ODOMETER_SYNC)
     var currentOdoStr by remember(totalOdometerKm) { mutableStateOf(String.format(Locale.US, "%.1f", totalOdometerKm)) }
 
@@ -765,6 +773,35 @@ fun SettingsTabContent(
                 }
 
                 HorizontalDivider(thickness = 1.dp, color = palette.border)
+                SectionLabelWithNew("ОБНАРУЖЕНИЕ АВАРИЙ И ПАДЕНИЙ", isNew(FeatureBadgeTracker.CRASH_DETECTION))
+                Text(
+                    text = "Многоступенчатая проверка: удар + резкая остановка или завал самоката (игнорирует кочки и хлопки в кармане).",
+                    style = VoltTypography.labelMicro,
+                    color = palette.textSecondary
+                )
+                ToggleRow(
+                    title = "Автоопределение аварий",
+                    checked = profile.crashDetectionEnabled,
+                    onCheckedChange = onToggleCrashDetection
+                )
+                if (profile.crashDetectionEnabled) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("low" to "Низкая", "medium" to "Средняя", "high" to "Высокая").forEach { (id, label) ->
+                            val active = profile.crashDetectionSensitivity == id
+                            OledActionButton(
+                                text = label,
+                                containerColor = if (active) palette.accent else palette.surfaceElevated,
+                                contentColor = if (active) palette.onAccent else palette.textPrimary,
+                                borderColor = if (active) palette.accent else palette.border,
+                                onClick = { onSetCrashDetectionSensitivity(id) },
+                                modifier = Modifier.weight(1f),
+                                minHeight = 34.dp
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = palette.border)
                 OledActionButton(
                     text = "Открыть Драг-замер (0–30 / 0–60)",
                     icon = Icons.Rounded.Timer,
@@ -843,7 +880,17 @@ fun SettingsTabContent(
                 )
 
                 HorizontalDivider(thickness = 1.dp, color = palette.border)
-                Text("ПРИВАТНЫЕ ЗОНЫ (ОБРЕЗКА GPX)", style = VoltTypography.labelMicro, color = palette.textSecondary)
+                SectionLabelWithNew("ПРИВАТНЫЕ ЗОНЫ (ЗОНА ДОМА)", isNew(FeatureBadgeTracker.PRIVACY_MAP_HIDE))
+                Text(
+                    text = "Скрывает реальный адрес старта/финиша при экспорте GPX/GeoJSON и на PNG-карточках (локально трек сохраняется полностью). Включите переключатель ниже, чтобы скрывать концы и на карте.",
+                    style = VoltTypography.labelMicro,
+                    color = palette.textSecondary
+                )
+                ToggleRow(
+                    title = "Скрывать концы трека и на карте",
+                    checked = profile.hidePrivacyZonesOnMap,
+                    onCheckedChange = onToggleHidePrivacyZonesOnMap
+                )
                 OledActionButton(
                     text = "Выбрать зону на карте",
                     icon = Icons.Rounded.AddLocationAlt,
@@ -873,6 +920,9 @@ fun SettingsTabContent(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(zone.name, style = VoltMaterialTypography.titleMedium, color = palette.textPrimary)
                             TnumText("${zone.radiusMeters.toInt()} м · $trimLabel", VoltTypography.labelMicro, color = palette.textSecondary)
+                        }
+                        IconButton(onClick = { onEditPrivacyZone(zone) }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.Edit, "Изменить", tint = palette.accent, modifier = Modifier.size(18.dp))
                         }
                         Switch(
                             checked = zone.enabled,
@@ -918,6 +968,9 @@ fun SettingsTabContent(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(fz.name, style = VoltMaterialTypography.titleMedium, color = palette.textPrimary)
                             TnumText("${fz.radiusMeters.toInt()} м · заморозка GPS", VoltTypography.labelMicro, color = Color(0xFF38BDF8))
+                        }
+                        IconButton(onClick = { onEditFreezeZone(fz) }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.Edit, "Изменить", tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
                         }
                         Switch(
                             checked = fz.enabled,

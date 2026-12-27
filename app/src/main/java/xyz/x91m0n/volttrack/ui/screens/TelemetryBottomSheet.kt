@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -88,6 +89,7 @@ fun TelemetrySheetContent(
     onShortTapStopHint: () -> Unit,
     onToggleMountMode: (String) -> Unit = {},
     onCalibrateMount: () -> Unit = {},
+    onAddIncident: () -> Unit = {},
     historyContent: @Composable () -> Unit,
     maintenanceContent: @Composable () -> Unit,
     settingsContent: @Composable () -> Unit
@@ -301,6 +303,18 @@ fun TelemetrySheetContent(
                         onShortTapHint = onShortTapStopHint,
                         modifier = Modifier.weight(1f)
                     )
+                    OledActionButton(
+                        text = "",
+                        icon = Icons.Rounded.WarningAmber,
+                        containerColor = palette.surfaceElevated,
+                        contentColor = palette.warning,
+                        borderColor = palette.warning.copy(alpha = 0.6f),
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onAddIncident()
+                        },
+                        modifier = Modifier.width(50.dp)
+                    )
                 }
                 TrackingStatus.PAUSED, TrackingStatus.AUTO_PAUSED -> {
                     OledActionButton(
@@ -318,6 +332,18 @@ fun TelemetrySheetContent(
                         onConfirmedStop = onStop,
                         onShortTapHint = onShortTapStopHint,
                         modifier = Modifier.weight(1f)
+                    )
+                    OledActionButton(
+                        text = "",
+                        icon = Icons.Rounded.WarningAmber,
+                        containerColor = palette.surfaceElevated,
+                        contentColor = palette.warning,
+                        borderColor = palette.warning.copy(alpha = 0.6f),
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onAddIncident()
+                        },
+                        modifier = Modifier.width(50.dp)
                     )
                 }
             }

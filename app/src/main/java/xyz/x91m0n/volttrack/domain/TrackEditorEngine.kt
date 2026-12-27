@@ -8,9 +8,10 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 
 enum class TrackEditTool(val label: String) {
-    ADD_AUTO("Авто-точка"),
-    ADD_CHAIN("Цепочка"),
-    DELETE_NEAREST("Удалить")
+    CUT_RANGE("Вырезать"),
+    MOVE_VERTEX("Двигать"),
+    DELETE_NEAREST("Удалить"),
+    ADD_AUTO("Добавить")
 }
 
 object TrackEditorEngine {
@@ -145,8 +146,16 @@ object TrackEditorEngine {
             a.timestampMs
         }
         val interpAlt = a.altitudeMeters + (b.altitudeMeters - a.altitudeMeters) * t
-        val interpSpd = (a.speedKmh + (b.speedKmh - a.speedKmh) * t).toFloat()
-        val interpSmoothed = (a.smoothedSpeedKmh + (b.smoothedSpeedKmh - a.smoothedSpeedKmh) * t).toFloat()
+        // Use median speed of nearby clean neighbors so bad spikes don't tint inserted points
+        val neighborSpeeds = ((segIdx - 2).coerceAtLeast(0)..(segIdx + 3).coerceAtMost(points.lastIndex))
+            .map { points[it].smoothedSpeedKmh }
+            .filter { it >= 0.5f }
+            .sorted()
+        val medianSpd = if (neighborSpeeds.isNotEmpty()) neighborSpeeds[neighborSpeeds.size / 2] else null
+        val rawInterpSpd = (a.speedKmh + (b.speedKmh - a.speedKmh) * t).toFloat()
+        val rawInterpSmoothed = (a.smoothedSpeedKmh + (b.smoothedSpeedKmh - a.smoothedSpeedKmh) * t).toFloat()
+        val interpSpd = if (medianSpd != null && (rawInterpSpd > medianSpd * 1.9f || rawInterpSpd < 0.5f)) medianSpd else rawInterpSpd
+        val interpSmoothed = if (medianSpd != null && (rawInterpSmoothed > medianSpd * 1.9f || rawInterpSmoothed < 0.5f)) medianSpd else rawInterpSmoothed
         val interpHr = when {
             a.heartRateBpm != null && b.heartRateBpm != null ->
                 (a.heartRateBpm + (b.heartRateBpm - a.heartRateBpm) * t).roundToInt()
@@ -175,13 +184,81 @@ object TrackEditorEngine {
     }
 
     /**
+     * Finds the vertex index closest to (lat, lng) within [maxRadiusMeters], or null if none in range.
+     */
+    fun findNearestVertexIndex(
+        points: List<LiveTrackPoint>,
+        lat: Double,
+        lng: Double,
+        maxRadiusMeters: Double = 35.0
+    ): Int? {
+        if (points.isEmpty()) return null
+        var bestIdx = -1
+        var bestDist = Double.MAX_VALUE
+        for (i in points.indices) {
+            val d = SpeedGradientBuilder.haversineMeters(lat, lng, points[i].latitude, points[i].longitude)
+            if (d < bestDist) {
+                bestDist = d
+                bestIdx = i
+            }
+        }
+        return if (bestIdx >= 0 && bestDist <= maxRadiusMeters) bestIdx else null
+    }
+
+    /**
+     * Removes all interior points strictly between `min(indexA, indexB)` and `max(indexA, indexB)`.
+     * Preserves both endpoint vertices and guarantees at least 2 points remain.
+     * Returns Pair(updatedPoints, removedCount).
+     */
+    fun cutRange(
+        points: List<LiveTrackPoint>,
+        indexA: Int,
+        indexB: Int
+    ): Pair<List<LiveTrackPoint>, Int> {
+        if (points.size <= 2) return points to 0
+        val lo = minOf(indexA, indexB).coerceIn(0, points.lastIndex)
+        val hi = maxOf(indexA, indexB).coerceIn(0, points.lastIndex)
+        if (hi - lo <= 1) return points to 0
+        val out = ArrayList<LiveTrackPoint>(points.size - (hi - lo - 1))
+        for (i in 0..lo) out.add(points[i])
+        for (i in hi..points.lastIndex) out.add(points[i])
+        return out to (hi - lo - 1)
+    }
+
+    /**
+     * Moves vertex at [index] to ([newLat], [newLng]), updating adjacent bearings while
+     * preserving exact speed, timestamp, altitude and heart-rate telemetry.
+     */
+    fun moveVertex(
+        points: List<LiveTrackPoint>,
+        index: Int,
+        newLat: Double,
+        newLng: Double
+    ): List<LiveTrackPoint> {
+        if (index !in points.indices) return points
+        val out = points.toMutableList()
+        val old = out[index]
+        val nextBrg = if (index < out.lastIndex) {
+            RideTelemetryEngine.computeBearing(newLat, newLng, out[index + 1].latitude, out[index + 1].longitude)
+        } else old.bearingDeg
+        out[index] = old.copy(latitude = newLat, longitude = newLng, bearingDeg = nextBrg)
+        if (index > 0) {
+            val prev = out[index - 1]
+            out[index - 1] = prev.copy(
+                bearingDeg = RideTelemetryEngine.computeBearing(prev.latitude, prev.longitude, newLat, newLng)
+            )
+        }
+        return out
+    }
+
+    /**
      * Deletes the vertex closest to (lat, lng) within [maxRadiusMeters], keeping at least 2 points.
      */
     fun removeNearestPoint(
         points: List<LiveTrackPoint>,
         lat: Double,
         lng: Double,
-        maxRadiusMeters: Double = 60.0
+        maxRadiusMeters: Double = 25.0
     ): Pair<List<LiveTrackPoint>, Boolean> {
         if (points.size <= 2) return points to false
         var bestIdx = -1
@@ -208,7 +285,7 @@ object TrackEditorEngine {
      */
     fun subdivideLongSegments(
         points: List<LiveTrackPoint>,
-        maxSegmentMeters: Double = 22.0
+        maxSegmentMeters: Double = 35.0
     ): List<LiveTrackPoint> {
         if (points.size < 2) return points
         val out = ArrayList<LiveTrackPoint>(points.size)
@@ -282,7 +359,7 @@ object TrackEditorEngine {
             distanceMeters = dist,
             elevationGainMeters = gain,
             elevationLossMeters = loss,
-            maxSpeedKmh = maxOf(maxSpd, ride.maxSpeedKmh),
+            maxSpeedKmh = maxSpd,
             totalAvgSpeedKmh = totalAvg,
             movingAvgSpeedKmh = movingAvg,
             matchedTrackJson = null

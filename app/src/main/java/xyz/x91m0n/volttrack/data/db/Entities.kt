@@ -132,7 +132,10 @@ data class ScooterProfileEntity(
     val heatmapStyleMode: String = "thermal",
     val graphicsPresetId: String = "balanced",
     val buildings3dMinZoom: Float = 13.5f,
-    val showHouseNumbers: Boolean = true
+    val showHouseNumbers: Boolean = true,
+    val hidePrivacyZonesOnMap: Boolean = false,
+    val crashDetectionEnabled: Boolean = true,
+    val crashDetectionSensitivity: String = "medium"
 )
 
 @Entity(
@@ -180,4 +183,32 @@ data class FreezeZoneEntity(
     val longitude: Double,
     val radiusMeters: Double = 45.0,
     val enabled: Boolean = true
+)
+
+@Entity(
+    tableName = "ride_incidents",
+    foreignKeys = [
+        ForeignKey(
+            entity = RideEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["rideId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["rideId", "timestampMs"])]
+)
+data class RideIncidentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val rideId: Long? = null,
+    val timestampMs: Long,
+    val latitude: Double,
+    val longitude: Double,
+    val type: String,
+    val severity: Int = 2,
+    val peakG: Float? = null,
+    val speedBeforeKmh: Float? = null,
+    val speedAfterKmh: Float? = null,
+    val isAutoDetected: Boolean = false,
+    val confirmed: Boolean = true,
+    val notes: String = ""
 )

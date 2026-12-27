@@ -2,12 +2,18 @@ package xyz.x91m0n.volttrack.network
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import xyz.x91m0n.volttrack.domain.TrackSpikeCleaner
 import xyz.x91m0n.volttrack.domain.model.LiveTrackPoint
 import xyz.x91m0n.volttrack.map.SpeedGradientBuilder
 import java.io.IOException
@@ -25,9 +31,9 @@ object OsrmMapMatcher {
     private const val TAG = "VoltOsrm"
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
         .build()
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -44,6 +50,30 @@ object OsrmMapMatcher {
         val code: String = "",
         val message: String? = null,
         val routes: List<OsrmGeometryHolder> = emptyList()
+    )
+
+    @Serializable
+    private data class OsrmDetailedRouteResponse(
+        val code: String = "",
+        val message: String? = null,
+        val routes: List<OsrmDetailedRoute> = emptyList()
+    )
+
+    @Serializable
+    private data class OsrmDetailedRoute(
+        val legs: List<OsrmRouteLeg> = emptyList(),
+        val geometry: OsrmLineString? = null
+    )
+
+    @Serializable
+    private data class OsrmRouteLeg(
+        val distance: Double = 0.0,
+        val steps: List<OsrmRouteStep> = emptyList()
+    )
+
+    @Serializable
+    private data class OsrmRouteStep(
+        val geometry: OsrmLineString? = null
     )
 
     @Serializable
@@ -80,10 +110,11 @@ object OsrmMapMatcher {
     }
 
     /**
-     * Smart Hybrid Per-Segment Road-Snapping:
-     * Splits track at stops/gaps/freeze-zones/U-turns, compares OSM Bike vs OSM Foot per 25-pt chunk
-     * with strict geometric quality scoring, and seamlessly preserves raw GPS on courtyards,
-     * underpasses, and bridges where road snapping would create detours or overpass jumps.
+     * Fast single-shot per-leg hybrid road snapping using `/route/v1/` instead of
+     * rate-limited `/match/v1/` (which hard-caps traces at 10 points and returns TooBig/429).
+     * Extracts corridor anchors from despiked GPS, fetches snapped geometry per leg in 1 request,
+     * validates each leg independently against raw GPS, preserves raw GPS on courtyards/bridges/
+     * detours, and reprojects telemetry strictly monotonically with zero backward overlap jumps.
      */
     suspend fun matchTrackDetailed(rawPoints: List<LiveTrackPoint>): RoadMatchResult =
         withContext(Dispatchers.IO) {
@@ -91,97 +122,112 @@ object OsrmMapMatcher {
                 return@withContext RoadMatchResult.Failure("Недостаточно точек GPS (нужно минимум 2)")
             }
 
-            val cleaned = deduplicateClosePoints(rawPoints, minGapMeters = 4.0)
-            if (cleaned.size < 2) {
-                return@withContext RoadMatchResult.Failure("Трек слишком короткий для привязки к дорогам")
+            val (despiked, removedSpikes) = TrackSpikeCleaner.cleanSpikes(rawPoints)
+            if (despiked.size < 2) {
+                return@withContext if (removedSpikes > 0) {
+                    RoadMatchResult.Success(despiked, "Оффлайн-очистка GPS (-$removedSpikes выбр.)")
+                } else {
+                    RoadMatchResult.Failure("Трек слишком короткий для привязки к дорогам")
+                }
             }
 
-            val bikeUrl = "https://routing.openstreetmap.de/routed-bike/match/v1/driving"
-            val footUrl = "https://routing.openstreetmap.de/routed-foot/match/v1/driving"
-            val osrmFallbackUrl = "https://router.project-osrm.org/match/v1/cycling"
+            val bikeRouteUrl = "https://routing.openstreetmap.de/routed-bike/route/v1/driving"
+            val footRouteUrl = "https://routing.openstreetmap.de/routed-foot/route/v1/driving"
+            val osrmFallbackUrl = "https://router.project-osrm.org/route/v1/driving"
 
-            val smartSegments = splitIntoSmartSegments(cleaned)
+            // Split only on real discontinuities (freeze zones, long pauses), NOT red lights
+            val smartSegments = splitIntoSmartSegments(
+                points = despiked,
+                maxTimeGapMs = 45_000L,
+                maxSpatialGapMeters = 110.0
+            ).ifEmpty { listOf(despiked) }
+
+            val allResultPoints = mutableListOf<LiveTrackPoint>()
             val errors = mutableListOf<String>()
-            val allMatchedCoords = mutableListOf<Pair<Double, Double>>()
-            var snappedChunkCount = 0
-            var rawChunkCount = 0
-            var abortOffline = false
+            var totalSnappedLegs = 0
+            var totalRawLegs = 0
+            val maxAnchorsPerCall = 70
 
             for (segment in smartSegments) {
-                if (segment.size < 2) continue
-                val chunks = chunkPoints(segment, maxChunkSize = 25, overlap = 2)
-
-                for (chunk in chunks) {
-                    if (chunk.size < 2) continue
-                    val bikeRes = tryMatchChunk(bikeUrl, chunk)
-                    val footRes = tryMatchChunk(footUrl, chunk)
-
-                    val bikeAvg = bikeRes.getOrNull()?.let { coords ->
-                        evaluateMatchedSegment(chunk, coords)?.let { coords to it }
-                    }
-                    val footAvg = footRes.getOrNull()?.let { coords ->
-                        evaluateMatchedSegment(chunk, coords)?.let { coords to it }
-                    }
-
-                    // Prefer Bike when within 2.0 m accuracy of Foot (natural street/bikeway flow)
-                    var bestCoords: List<Pair<Double, Double>>? = when {
-                        bikeAvg != null && footAvg != null -> {
-                            if (bikeAvg.second <= footAvg.second + 2.0) bikeAvg.first else footAvg.first
-                        }
-                        bikeAvg != null -> bikeAvg.first
-                        footAvg != null -> footAvg.first
-                        else -> null
-                    }
-
-                    if (bestCoords == null && bikeRes.isFailure && footRes.isFailure) {
-                        val bMsg = bikeRes.exceptionOrNull()?.message.orEmpty()
-                        val fMsg = footRes.exceptionOrNull()?.message.orEmpty()
-                        if (snappedChunkCount == 0 && bMsg.contains("Нет DNS") && fMsg.contains("Нет DNS")) {
-                            errors.add("OSM Bike: $bMsg")
-                            abortOffline = true
-                            break
-                        }
-                        val fallbackRes = tryMatchChunk(osrmFallbackUrl, chunk)
-                        bestCoords = fallbackRes.getOrNull()?.let { coords ->
-                            if (evaluateMatchedSegment(chunk, coords) != null) coords else null
-                        }
-                        if (bestCoords == null) {
-                            fallbackRes.exceptionOrNull()?.message?.let { errors.add("OSRM: $it") }
-                        }
-                    }
-
-                    val chosen = if (bestCoords != null) {
-                        snappedChunkCount++
-                        bestCoords
-                    } else {
-                        rawChunkCount++
-                        chunk.map { it.latitude to it.longitude }
-                    }
-
-                    if (allMatchedCoords.isEmpty()) {
-                        allMatchedCoords.addAll(chosen)
-                    } else {
-                        val last = allMatchedCoords.last()
-                        val filtered = chosen.dropWhile { (lat, lng) ->
-                            SpeedGradientBuilder.haversineMeters(last.first, last.second, lat, lng) < 3.0
-                        }
-                        allMatchedCoords.addAll(filtered)
-                    }
+                if (segment.size < 2) {
+                    allResultPoints.addAll(segment)
+                    continue
                 }
-                if (abortOffline) break
+
+                val fullAnchors = extractCorridorAnchors(
+                    segment = segment,
+                    maxAnchors = maxAnchorsPerCall * 4,
+                    epsilonMeters = 14.0,
+                    minSpacingMeters = 50.0
+                )
+                if (fullAnchors.size < 2) {
+                    appendWithoutDuplicate(allResultPoints, segment)
+                    totalRawLegs++
+                    continue
+                }
+
+                // Partition into sequential non-overlapping anchor windows sharing exact boundary index
+                val windowStep = maxAnchorsPerCall - 1
+                var startIdx = 0
+                while (startIdx < fullAnchors.lastIndex) {
+                    val endIdx = (startIdx + windowStep).coerceAtMost(fullAnchors.lastIndex)
+                    val windowAnchors = fullAnchors.subList(startIdx, endIdx + 1)
+                    val anchorPoints = windowAnchors.map { segment[it] }
+
+                    var snappedLegs: List<List<Pair<Double, Double>>>? = null
+                    val bikeRes = tryDetailedRoute(bikeRouteUrl, anchorPoints)
+                    if (bikeRes.isSuccess) {
+                        snappedLegs = bikeRes.getOrNull()
+                    } else {
+                        val bMsg = bikeRes.exceptionOrNull()?.message.orEmpty()
+                        errors.add("OSM Bike: $bMsg")
+                        if (!bMsg.contains("Нет DNS")) {
+                            val footRes = tryDetailedRoute(footRouteUrl, anchorPoints)
+                            if (footRes.isSuccess) {
+                                snappedLegs = footRes.getOrNull()
+                            } else {
+                                errors.add("OSM Foot: ${footRes.exceptionOrNull()?.message.orEmpty()}")
+                                val osrmRes = tryDetailedRoute(osrmFallbackUrl, anchorPoints)
+                                if (osrmRes.isSuccess) {
+                                    snappedLegs = osrmRes.getOrNull()
+                                } else {
+                                    errors.add("OSRM: ${osrmRes.exceptionOrNull()?.message.orEmpty()}")
+                                }
+                            }
+                        }
+                    }
+
+                    val (stitched, counts) = stitchHybridLegs(
+                        segment = segment,
+                        anchorIndices = windowAnchors,
+                        snappedLegs = snappedLegs
+                    )
+                    totalSnappedLegs += counts.first
+                    totalRawLegs += counts.second
+                    appendWithoutDuplicate(allResultPoints, stitched)
+
+                    startIdx = endIdx
+                }
             }
 
-            if (snappedChunkCount > 0 && allMatchedCoords.size >= 2) {
-                val total = (snappedChunkCount + rawChunkCount).coerceAtLeast(1)
-                val snappedPct = (snappedChunkCount * 100) / total
-                val rawPct = 100 - snappedPct
-                val label = if (rawChunkCount > 0) {
-                    "Умная привязка ($snappedPct% дороги · $rawPct% GPS)"
-                } else {
-                    "Умная привязка (100% дороги)"
+            if (totalSnappedLegs > 0 && allResultPoints.size >= 2) {
+                val total = (totalSnappedLegs + totalRawLegs).coerceAtLeast(1)
+                val snappedPct = (totalSnappedLegs * 100) / total
+                if (snappedPct < 20 && removedSpikes == 0) {
+                    return@withContext RoadMatchResult.Failure(
+                        "Удалось привязать только $snappedPct% — попробуйте «Очистить артефакты» или «Править трек»"
+                    )
                 }
-                val projected = reprojectTelemetry(allMatchedCoords, rawPoints)
-                return@withContext RoadMatchResult.Success(projected, label)
+                val spikeSuffix = if (removedSpikes > 0) " · -$removedSpikes артеф." else ""
+                val label = "Дороги: $snappedPct%$spikeSuffix"
+                return@withContext RoadMatchResult.Success(allResultPoints, label)
+            }
+
+            if (removedSpikes > 0) {
+                return@withContext RoadMatchResult.Success(
+                    despiked,
+                    "Оффлайн-очистка GPS (-$removedSpikes выбр.)"
+                )
             }
 
             val summary = if (errors.isEmpty()) {
@@ -191,6 +237,307 @@ object OsrmMapMatcher {
             }
             RoadMatchResult.Failure(summary)
         }
+
+    /**
+     * Selects strictly increasing corridor anchor indices into [segment], always including
+     * `0` and `segment.lastIndex`, preserving Douglas-Peucker shape & >=25° turns while
+     * staying under [maxAnchors].
+     */
+    internal fun extractCorridorAnchors(
+        segment: List<LiveTrackPoint>,
+        maxAnchors: Int = 70,
+        epsilonMeters: Double = 9.0,
+        minSpacingMeters: Double = 32.0
+    ): List<Int> {
+        if (segment.size <= 2) return segment.indices.toList()
+
+        val dpPoints = TrackSpikeCleaner.simplifyDouglasPeucker(segment, epsilonMeters = epsilonMeters)
+        val dpTimestamps = dpPoints.mapTo(HashSet()) { it.timestampMs }
+
+        val selected = mutableListOf(0)
+        var lastAnchorIdx = 0
+
+        for (i in 1 until segment.lastIndex) {
+            val prev = segment[lastAnchorIdx]
+            val cur = segment[i]
+            val distFromLast = SpeedGradientBuilder.haversineMeters(
+                prev.latitude, prev.longitude, cur.latitude, cur.longitude
+            )
+            val isDp = cur.timestampMs in dpTimestamps
+            val isTurn = TrackSpikeCleaner.turnAngleDeg(segment[i - 1], cur, segment[i + 1]) >= 25f
+            if ((isDp || isTurn || distFromLast >= 180.0) && distFromLast >= minSpacingMeters) {
+                selected.add(i)
+                lastAnchorIdx = i
+            }
+        }
+        val lastIdx = segment.lastIndex
+        if (selected.last() != lastIdx) {
+            val tailDist = SpeedGradientBuilder.haversineMeters(
+                segment[selected.last()].latitude, segment[selected.last()].longitude,
+                segment[lastIdx].latitude, segment[lastIdx].longitude
+            )
+            if (selected.size >= 2 && tailDist < 12.0) {
+                selected[selected.lastIndex] = lastIdx
+            } else {
+                selected.add(lastIdx)
+            }
+        }
+
+        if (selected.size <= maxAnchors) return selected
+
+        // Uniformly thin interior indices to respect maxAnchors while keeping endpoints
+        val thinned = mutableListOf(selected.first())
+        val innerLimit = (maxAnchors - 2).coerceAtLeast(0)
+        if (innerLimit > 0) {
+            val step = (selected.size - 1).toDouble() / (innerLimit + 1)
+            for (k in 1..innerLimit) {
+                val idx = selected[(k * step).toInt().coerceIn(1, selected.lastIndex - 1)]
+                if (idx != thinned.last()) thinned.add(idx)
+            }
+        }
+        if (thinned.last() != selected.last()) thinned.add(selected.last())
+        return thinned
+    }
+
+    /**
+     * Parses per-leg geometries from an OSRM `/route/v1/...?overview=false&steps=true&geometries=geojson` response.
+     */
+    internal fun parseRouteLegsGeometry(jsonBody: String): List<List<Pair<Double, Double>>> {
+        val resp = runCatching {
+            json.decodeFromString(OsrmDetailedRouteResponse.serializer(), jsonBody)
+        }.getOrNull() ?: return emptyList()
+        if (resp.code != "Ok") return emptyList()
+        val route = resp.routes.firstOrNull() ?: return emptyList()
+
+        return route.legs.map { leg ->
+            val coords = mutableListOf<Pair<Double, Double>>()
+            for (step in leg.steps) {
+                val rawPairs = step.geometry?.coordinates.orEmpty()
+                for (pair in rawPairs) {
+                    if (pair.size < 2) continue
+                    val pt = pair[1] to pair[0]
+                    if (coords.isEmpty() ||
+                        SpeedGradientBuilder.haversineMeters(
+                            coords.last().first, coords.last().second, pt.first, pt.second
+                        ) >= 0.5
+                    ) {
+                        coords.add(pt)
+                    }
+                }
+            }
+            coords
+        }
+    }
+
+    /**
+     * Validates each snapped leg strictly against its corresponding raw GPS leg.
+     * Clean road legs get monotonic telemetry projection; courtyards/bridges/detours keep raw GPS.
+     * Returns Pair(stitchedPoints, Pair(snappedLegsCount, rawLegsCount)).
+     */
+    internal fun stitchHybridLegs(
+        segment: List<LiveTrackPoint>,
+        anchorIndices: List<Int>,
+        snappedLegs: List<List<Pair<Double, Double>>>?
+    ): Pair<List<LiveTrackPoint>, Pair<Int, Int>> {
+        val out = mutableListOf<LiveTrackPoint>()
+        var snappedCount = 0
+        var rawCount = 0
+
+        for (i in 0 until anchorIndices.lastIndex) {
+            val from = anchorIndices[i]
+            val to = anchorIndices[i + 1]
+            if (to <= from) continue
+            val rawLeg = segment.subList(from, to + 1)
+            val candidate = snappedLegs?.getOrNull(i)
+
+            val chosenLeg = if (candidate != null && isLegMatchSane(rawLeg, candidate)) {
+                snappedCount++
+                reprojectTelemetryMonotonic(candidate, rawLeg)
+            } else {
+                rawCount++
+                rawLeg
+            }
+            appendWithoutDuplicate(out, chosenLeg)
+        }
+        return out to (snappedCount to rawCount)
+    }
+
+    private fun isLegMatchSane(
+        rawLeg: List<LiveTrackPoint>,
+        snappedCoords: List<Pair<Double, Double>>
+    ): Boolean {
+        if (rawLeg.size < 2 || snappedCoords.size < 2) return false
+
+        var rawLen = 0.0
+        for (i in 1 until rawLeg.size) {
+            rawLen += SpeedGradientBuilder.haversineMeters(
+                rawLeg[i - 1].latitude, rawLeg[i - 1].longitude,
+                rawLeg[i].latitude, rawLeg[i].longitude
+            )
+        }
+        var snappedLen = 0.0
+        for (i in 1 until snappedCoords.size) {
+            snappedLen += SpeedGradientBuilder.haversineMeters(
+                snappedCoords[i - 1].first, snappedCoords[i - 1].second,
+                snappedCoords[i].first, snappedCoords[i].second
+            )
+        }
+
+        if (snappedLen > rawLen * 1.24 + 30.0) return false
+        if (rawLen > 40.0 && snappedLen < rawLen * 0.50) return false
+
+        val startDev = SpeedGradientBuilder.haversineMeters(
+            rawLeg.first().latitude, rawLeg.first().longitude,
+            snappedCoords.first().first, snappedCoords.first().second
+        )
+        val endDev = SpeedGradientBuilder.haversineMeters(
+            rawLeg.last().latitude, rawLeg.last().longitude,
+            snappedCoords.last().first, snappedCoords.last().second
+        )
+        if (startDev > 38.0 || endDev > 38.0) return false
+
+        if (rawLen >= 15.0) {
+            val rDx = rawLeg.last().longitude - rawLeg.first().longitude
+            val rDy = rawLeg.last().latitude - rawLeg.first().latitude
+            val sDx = snappedCoords.last().second - snappedCoords.first().second
+            val sDy = snappedCoords.last().first - snappedCoords.first().first
+            val rNorm = kotlin.math.sqrt(rDx * rDx + rDy * rDy)
+            val sNorm = kotlin.math.sqrt(sDx * sDx + sDy * sDy)
+            if (rNorm > 1e-6 && sNorm > 1e-6) {
+                val dot = (rDx * sDx + rDy * sDy) / (rNorm * sNorm)
+                if (dot < 0.0) return false
+            }
+        }
+
+        var sumDev = 0.0
+        var maxDev = 0.0
+        for ((sLat, sLng) in snappedCoords) {
+            var minDist = Double.MAX_VALUE
+            for (j in 0 until rawLeg.lastIndex) {
+                val d = pointToSegmentMeters(
+                    sLat, sLng,
+                    rawLeg[j].latitude, rawLeg[j].longitude,
+                    rawLeg[j + 1].latitude, rawLeg[j + 1].longitude
+                )
+                if (d < minDist) minDist = d
+            }
+            sumDev += minDist
+            if (minDist > maxDev) maxDev = minDist
+        }
+        val avgDev = sumDev / snappedCoords.size
+        return maxDev <= 45.0 && avgDev <= 24.0
+    }
+
+    private fun reprojectTelemetryMonotonic(
+        matchedCoords: List<Pair<Double, Double>>,
+        rawLeg: List<LiveTrackPoint>
+    ): List<LiveTrackPoint> {
+        if (matchedCoords.isEmpty() || rawLeg.isEmpty()) return emptyList()
+        val cumMatch = DoubleArray(matchedCoords.size)
+        for (i in 1 until matchedCoords.size) {
+            cumMatch[i] = cumMatch[i - 1] + SpeedGradientBuilder.haversineMeters(
+                matchedCoords[i - 1].first, matchedCoords[i - 1].second,
+                matchedCoords[i].first, matchedCoords[i].second
+            )
+        }
+        val totalMatch = cumMatch.last().coerceAtLeast(1e-6)
+
+        val cumRaw = DoubleArray(rawLeg.size)
+        for (i in 1 until rawLeg.size) {
+            cumRaw[i] = cumRaw[i - 1] + SpeedGradientBuilder.haversineMeters(
+                rawLeg[i - 1].latitude, rawLeg[i - 1].longitude,
+                rawLeg[i].latitude, rawLeg[i].longitude
+            )
+        }
+        val totalRaw = cumRaw.last().coerceAtLeast(1e-6)
+
+        var rawCursor = 0
+        var lastTs = rawLeg.first().timestampMs
+        return matchedCoords.mapIndexed { idx, (lat, lng) ->
+            val targetRawDist = (cumMatch[idx] / totalMatch) * totalRaw
+            while (rawCursor < rawLeg.lastIndex && cumRaw[rawCursor + 1] < targetRawDist) {
+                rawCursor++
+            }
+            val src = rawLeg[rawCursor]
+            val monoTs = if (idx == 0) {
+                rawLeg.first().timestampMs
+            } else if (idx == matchedCoords.lastIndex) {
+                maxOf(lastTs, rawLeg.last().timestampMs)
+            } else {
+                val frac = (cumMatch[idx] / totalMatch).coerceIn(0.0, 1.0)
+                val interp = rawLeg.first().timestampMs +
+                    ((rawLeg.last().timestampMs - rawLeg.first().timestampMs) * frac).toLong()
+                maxOf(lastTs, interp)
+            }
+            lastTs = monoTs
+            src.copy(
+                timestampMs = monoTs,
+                latitude = lat,
+                longitude = lng
+            )
+        }
+    }
+
+    private fun appendWithoutDuplicate(
+        target: MutableList<LiveTrackPoint>,
+        incoming: List<LiveTrackPoint>
+    ) {
+        for (pt in incoming) {
+            if (target.isEmpty()) {
+                target.add(pt)
+                continue
+            }
+            val prev = target.last()
+            val d = SpeedGradientBuilder.haversineMeters(
+                prev.latitude, prev.longitude, pt.latitude, pt.longitude
+            )
+            if (d >= 1.5) {
+                target.add(pt)
+            }
+        }
+    }
+
+    private fun pointToSegmentMeters(
+        pLat: Double, pLng: Double,
+        aLat: Double, aLng: Double,
+        bLat: Double, bLng: Double
+    ): Double {
+        val midLatRad = Math.toRadians((aLat + bLat) * 0.5)
+        val mPerLat = 111_320.0
+        val mPerLng = 111_320.0 * kotlin.math.cos(midLatRad).coerceAtLeast(0.1)
+        val bx = (bLng - aLng) * mPerLng
+        val by = (bLat - aLat) * mPerLat
+        val px = (pLng - aLng) * mPerLng
+        val py = (pLat - aLat) * mPerLat
+        val lenSq = bx * bx + by * by
+        if (lenSq < 1e-6) return kotlin.math.sqrt(px * px + py * py)
+        val t = ((px * bx + py * by) / lenSq).coerceIn(0.0, 1.0)
+        val dx = px - t * bx
+        val dy = py - t * by
+        return kotlin.math.sqrt(dx * dx + dy * dy)
+    }
+
+    private fun tryDetailedRoute(
+        baseUrl: String,
+        anchors: List<LiveTrackPoint>
+    ): Result<List<List<Pair<Double, Double>>>> {
+        if (anchors.size < 2) return Result.failure(IOException("TooFewPoints"))
+        val coordsParam = anchors.joinToString(";") { pt ->
+            String.format(Locale.US, "%.6f,%.6f", pt.longitude, pt.latitude)
+        }
+        val radiuses = anchors.joinToString(";") { "35" }
+        val url = "$baseUrl/$coordsParam?overview=false&steps=true&geometries=geojson&radiuses=$radiuses"
+
+        val bodyResult = executeGet(url)
+        if (bodyResult.isFailure) return Result.failure(bodyResult.exceptionOrNull()!!)
+
+        val legs = parseRouteLegsGeometry(bodyResult.getOrThrow())
+        return if (legs.isNotEmpty()) {
+            Result.success(legs)
+        } else {
+            Result.failure(IOException("NoRoute"))
+        }
+    }
 
     /**
      * Splits a cleaned track into coherent sub-segments at time gaps (>15 s),
@@ -268,8 +615,8 @@ object OsrmMapMatcher {
             matchedLen += SpeedGradientBuilder.haversineMeters(a.first, a.second, b.first, b.second)
         }
 
-        if (matchedLen > rawLen * 1.28 + 30.0) return null
-        if (rawLen > 35.0 && matchedLen < rawLen * 0.65) return null
+        if (matchedLen > rawLen * 1.32 + 35.0) return null
+        if (rawLen > 45.0 && matchedLen < rawLen * 0.45) return null
 
         // Endpoints must stay close to actual raw start/end
         val startDev = SpeedGradientBuilder.haversineMeters(
@@ -280,7 +627,7 @@ object OsrmMapMatcher {
             rawChunk.last().latitude, rawChunk.last().longitude,
             matchedCoords.last().first, matchedCoords.last().second
         )
-        if (startDev > 28.0 || endDev > 28.0) return null
+        if (startDev > 38.0 || endDev > 38.0) return null
 
         // Chord direction guard prevents reversed/looped matches
         val rDx = rawChunk.last().longitude - rawChunk.first().longitude
@@ -306,7 +653,7 @@ object OsrmMapMatcher {
             if (minDist > maxDev) maxDev = minDist
         }
         val avgDev = sumDev / matchedCoords.size
-        if (maxDev > 38.0 || avgDev > 18.0) return null
+        if (maxDev > 45.0 || avgDev > 22.0) return null
         return avgDev
     }
 
@@ -317,17 +664,20 @@ object OsrmMapMatcher {
 
     private fun tryMatchChunk(
         baseUrl: String,
-        chunk: List<LiveTrackPoint>
+        chunk: List<LiveTrackPoint>,
+        includeTimestamps: Boolean = true
     ): Result<List<Pair<Double, Double>>> {
         if (chunk.size < 2) return Result.failure(IOException("TooFewPoints"))
         val coordsParam = chunk.joinToString(";") { pt ->
             String.format(Locale.US, "%.6f,%.6f", pt.longitude, pt.latitude)
         }
         val radiuses = chunk.joinToString(";") { pt ->
-            pt.accuracyMeters.coerceIn(10f, 22f).toInt().toString()
+            pt.accuracyMeters.coerceIn(18f, 42f).toInt().toString()
         }
-        val timestamps = buildStrictlyIncreasingTimestamps(chunk).joinToString(";")
-        val url = "$baseUrl/$coordsParam?geometries=geojson&overview=full&tidy=true&gaps=split&radiuses=$radiuses&timestamps=$timestamps"
+        val tsPart = if (includeTimestamps) {
+            "&timestamps=${buildStrictlyIncreasingTimestamps(chunk).joinToString(";")}"
+        } else ""
+        val url = "$baseUrl/$coordsParam?geometries=geojson&overview=full&tidy=true&gaps=split&radiuses=$radiuses$tsPart"
 
         val bodyResult = executeGet(url)
         if (bodyResult.isFailure) return Result.failure(bodyResult.exceptionOrNull()!!)

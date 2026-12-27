@@ -53,6 +53,9 @@ fun YandexScooterMapView(
     privacyZones: List<MapPrivacyZoneCircle>,
     freezeZones: List<MapPrivacyZoneCircle> = emptyList(),
     draftFreezeZone: MapPrivacyZoneCircle? = null,
+    isPickingZone: Boolean = false,
+    zoneFocusTarget: Pair<Double, Double>? = null,
+    zoneFocusNonce: Int = 0,
     impactPins: List<Pair<Double, Double>> = emptyList(),
     recenterNonce: Int,
     onUserGestureInterruptFollow: () -> Unit,
@@ -103,6 +106,7 @@ fun YandexScooterMapView(
     val latestOnTrafficLevel by rememberUpdatedState(onTrafficLevelChanged)
     val latestOnFallback by rememberUpdatedState(onFallbackToMapLibre)
     val latestIs3dTilt by rememberUpdatedState(is3dTiltActive)
+    val latestIsPickingZone by rememberUpdatedState(isPickingZone)
 
     val initState = remember(yandexApiKey) {
         YandexMapKitHolder.ensureInitialized(context, yandexApiKey)
@@ -135,6 +139,7 @@ fun YandexScooterMapView(
     var hasCenteredInitially by remember { mutableStateOf(false) }
 
     // Strong references prevent Yandex JNI weak listeners from being garbage collected!
+    var lastYandexMoveMs = remember { object { var value = 0L } }
     val cameraListener = remember {
         CameraListener { _, pos, reason, finished ->
             if (reason == CameraUpdateReason.GESTURES) {
@@ -147,6 +152,12 @@ fun YandexScooterMapView(
             if (finished) {
                 latestOnCenter(pos.target.latitude, pos.target.longitude)
                 latestOnTiltChanged(pos.tilt > 18f)
+            } else if (latestIsPickingZone) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastYandexMoveMs.value >= 50L) {
+                    lastYandexMoveMs.value = now
+                    latestOnCenter(pos.target.latitude, pos.target.longitude)
+                }
             }
         }
     }
@@ -239,6 +250,26 @@ fun YandexScooterMapView(
         if (!showTrafficLayer) {
             latestOnTrafficLevel(null)
         }
+    }
+
+    // Reset azimuth/tilt/focusPoint when entering zone picker so reticle center matches map target exactly
+    LaunchedEffect(map, isPickingZone) {
+        if (!isPickingZone) return@LaunchedEffect
+        val cur = map.cameraPosition
+        map.move(CameraPosition(cur.target, maxOf(cur.zoom, 15.8f), 0f, 0f))
+        latestOnCenter(cur.target.latitude, cur.target.longitude)
+    }
+
+    LaunchedEffect(map, zoneFocusNonce) {
+        if (zoneFocusNonce <= 0) return@LaunchedEffect
+        val (fLat, fLng) = zoneFocusTarget ?: return@LaunchedEffect
+        val cur = map.cameraPosition
+        map.move(
+            CameraPosition(Point(fLat, fLng), maxOf(cur.zoom, 16.0f), 0f, 0f),
+            Animation(Animation.Type.SMOOTH, 0.4f),
+            null
+        )
+        latestOnCenter(fLat, fLng)
     }
 
     // 1-tap 2D/3D camera tilt animation

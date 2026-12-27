@@ -18,9 +18,10 @@ import kotlinx.coroutines.launch
         ScooterProfileEntity::class,
         PrivacyZoneEntity::class,
         FreezeZoneEntity::class,
-        RideTrackPlayEntity::class
+        RideTrackPlayEntity::class,
+        RideIncidentEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = true
 )
 abstract class VoltTrackDatabase : RoomDatabase() {
@@ -29,6 +30,7 @@ abstract class VoltTrackDatabase : RoomDatabase() {
     abstract fun scooterProfileDao(): ScooterProfileDao
     abstract fun privacyZoneDao(): PrivacyZoneDao
     abstract fun freezeZoneDao(): FreezeZoneDao
+    abstract fun incidentDao(): IncidentDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -179,6 +181,37 @@ abstract class VoltTrackDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE scooter_profile ADD COLUMN hidePrivacyZonesOnMap INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE scooter_profile ADD COLUMN crashDetectionEnabled INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE scooter_profile ADD COLUMN crashDetectionSensitivity TEXT NOT NULL DEFAULT 'medium'")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ride_incidents` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `rideId` INTEGER,
+                        `timestampMs` INTEGER NOT NULL,
+                        `latitude` REAL NOT NULL,
+                        `longitude` REAL NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `severity` INTEGER NOT NULL,
+                        `peakG` REAL,
+                        `speedBeforeKmh` REAL,
+                        `speedAfterKmh` REAL,
+                        `isAutoDetected` INTEGER NOT NULL,
+                        `confirmed` INTEGER NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        FOREIGN KEY(`rideId`) REFERENCES `rides`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_ride_incidents_rideId_timestampMs` ON `ride_incidents` (`rideId`, `timestampMs`)"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: VoltTrackDatabase? = null
 
@@ -200,7 +233,8 @@ abstract class VoltTrackDatabase : RoomDatabase() {
                         MIGRATION_8_9,
                         MIGRATION_9_10,
                         MIGRATION_10_11,
-                        MIGRATION_11_12
+                        MIGRATION_11_12,
+                        MIGRATION_12_13
                     )
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {

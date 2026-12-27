@@ -184,3 +184,33 @@ interface FreezeZoneDao {
     @Query("DELETE FROM freeze_zones")
     suspend fun deleteAll()
 }
+
+@Dao
+interface IncidentDao {
+    @Query("SELECT * FROM ride_incidents ORDER BY timestampMs DESC")
+    fun observeAll(): Flow<List<RideIncidentEntity>>
+
+    @Query("SELECT * FROM ride_incidents WHERE rideId = :rideId ORDER BY timestampMs ASC")
+    fun observeForRide(rideId: Long): Flow<List<RideIncidentEntity>>
+
+    @Query("SELECT * FROM ride_incidents WHERE rideId = :rideId ORDER BY timestampMs ASC")
+    suspend fun getForRide(rideId: Long): List<RideIncidentEntity>
+
+    @Query("SELECT * FROM ride_incidents ORDER BY timestampMs DESC")
+    suspend fun getAllOnce(): List<RideIncidentEntity>
+
+    @Insert
+    suspend fun insert(incident: RideIncidentEntity): Long
+
+    @Update
+    suspend fun update(incident: RideIncidentEntity)
+
+    @Delete
+    suspend fun delete(incident: RideIncidentEntity)
+
+    @Query("DELETE FROM ride_incidents WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM ride_incidents")
+    suspend fun deleteAll()
+}

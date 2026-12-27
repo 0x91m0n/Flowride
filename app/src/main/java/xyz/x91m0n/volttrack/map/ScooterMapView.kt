@@ -122,6 +122,9 @@ fun ScooterMapView(
     privacyZones: List<MapPrivacyZoneCircle>,
     freezeZones: List<MapPrivacyZoneCircle> = emptyList(),
     draftFreezeZone: MapPrivacyZoneCircle? = null,
+    isPickingZone: Boolean = false,
+    zoneFocusTarget: Pair<Double, Double>? = null,
+    zoneFocusNonce: Int = 0,
     impactPins: List<Pair<Double, Double>> = emptyList(),
     recenterNonce: Int,
     inspectedSheetBottomPaddingPx: Int,
@@ -140,6 +143,8 @@ fun ScooterMapView(
     isEditingTrack: Boolean = false,
     editVertices: List<Pair<Double, Double>> = emptyList(),
     editAddedVertices: List<Pair<Double, Double>> = emptyList(),
+    editSelectedPoint: Pair<Double, Double>? = null,
+    editCutPreviewCoords: List<Pair<Double, Double>> = emptyList(),
     isReplayingRide: Boolean = false,
     replayPosition: LiveTrackPoint? = null,
     replaySpeedKmh: Float = 0f,
@@ -185,6 +190,7 @@ fun ScooterMapView(
     val latestReplayFollow by rememberUpdatedState(replayFollowCamera)
     val latestOnTiltChanged by rememberUpdatedState(onTiltChangedFromMap)
     val latestIs3dTilt by rememberUpdatedState(is3dTiltActive)
+    val latestIsPickingZone by rememberUpdatedState(isPickingZone)
     val latestAccentInt by rememberUpdatedState(accentColorInt)
     val latestIsLightStyle by rememberUpdatedState(mapStyleOption.isLight)
 
@@ -360,6 +366,14 @@ fun ScooterMapView(
                     }
                     latestOnTiltChanged(mlMap.cameraPosition.tilt > 18.0)
                 },
+                onCameraMove = {
+                    if (latestIsPickingZone) {
+                        val target = mlMap.cameraPosition.target
+                        if (target != null) {
+                            latestOnCenterChanged(target.latitude, target.longitude)
+                        }
+                    }
+                },
                 onClick = { lat, lng ->
                     latestOnMapTap(lat, lng)
                 },
@@ -524,6 +538,47 @@ fun ScooterMapView(
         }
     }
 
+    // Reset camera padding/tilt/bearing when entering zone picker so Alignment.Center matches cameraPosition.target 100%
+    LaunchedEffect(mapLibreMap, isPickingZone) {
+        if (!isPickingZone) return@LaunchedEffect
+        val map = mapLibreMap ?: return@LaunchedEffect
+        val cur = map.cameraPosition
+        val target = cur.target ?: return@LaunchedEffect
+        map.moveCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder()
+                    .target(target)
+                    .zoom(maxOf(cur.zoom, 15.8))
+                    .bearing(0.0)
+                    .tilt(0.0)
+                    .padding(0.0, 0.0, 0.0, 0.0)
+                    .build()
+            )
+        )
+        latestOnCenterChanged(target.latitude, target.longitude)
+    }
+
+    // Focus camera cleanly on tapped coordinate or edited zone with zero padding
+    LaunchedEffect(mapLibreMap, zoneFocusNonce) {
+        if (zoneFocusNonce <= 0) return@LaunchedEffect
+        val map = mapLibreMap ?: return@LaunchedEffect
+        val (fLat, fLng) = zoneFocusTarget ?: return@LaunchedEffect
+        val cur = map.cameraPosition
+        map.animateCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder()
+                    .target(LatLng(fLat, fLng))
+                    .zoom(maxOf(cur.zoom, 16.0))
+                    .bearing(0.0)
+                    .tilt(0.0)
+                    .padding(0.0, 0.0, 0.0, 0.0)
+                    .build()
+            ),
+            400
+        )
+        latestOnCenterChanged(fLat, fLng)
+    }
+
     // Animate camera tilt when user taps the 1-tap 2D/3D toggle button
     LaunchedEffect(mapLibreMap, tilt3dNonce) {
         if (tilt3dNonce <= 0) return@LaunchedEffect
@@ -673,18 +728,22 @@ fun ScooterMapView(
         }
     }
 
-    // Track editor vertices overlay
-    LaunchedEffect(activeStyle, isEditingTrack, editVertices, editAddedVertices) {
+    // Track editor vertices, selected point & cut-range red preview overlay
+    LaunchedEffect(activeStyle, isEditingTrack, editVertices, editAddedVertices, editSelectedPoint, editCutPreviewCoords) {
         val style = activeStyle ?: return@LaunchedEffect
         if (!style.isFullyLoaded) return@LaunchedEffect
         val src = style.getSourceAs<GeoJsonSource>(SOURCE_EDIT_VERTICES) ?: return@LaunchedEffect
         val addedSrc = style.getSourceAs<GeoJsonSource>(SOURCE_EDIT_ADDED) ?: return@LaunchedEffect
+        val cutSrc = style.getSourceAs<GeoJsonSource>(SOURCE_EDIT_CUT_PREVIEW)
+        val selSrc = style.getSourceAs<GeoJsonSource>(SOURCE_EDIT_SELECTED)
         if (!isEditingTrack) {
             src.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
             addedSrc.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+            cutSrc?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+            selSrc?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
             return@LaunchedEffect
         }
-        val step = ((editVertices.size - 1) / 110).coerceAtLeast(1)
+        val step = ((editVertices.size - 1) / 350).coerceAtLeast(1)
         val sampled = ArrayList<Feature>()
         var i = 0
         while (i < editVertices.size) {
@@ -697,6 +756,18 @@ fun ScooterMapView(
             Feature.fromGeometry(Point.fromLngLat(lng, lat))
         }
         addedSrc.setGeoJson(FeatureCollection.fromFeatures(addedFeats))
+        if (editCutPreviewCoords.size >= 2) {
+            cutSrc?.setGeoJson(
+                Feature.fromGeometry(LineString.fromLngLats(editCutPreviewCoords.map { (lat, lng) -> Point.fromLngLat(lng, lat) }))
+            )
+        } else {
+            cutSrc?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+        }
+        if (editSelectedPoint != null) {
+            selSrc?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(editSelectedPoint.second, editSelectedPoint.first)))
+        } else {
+            selSrc?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+        }
     }
 
     // Music pin markers on inspected ride
@@ -1007,6 +1078,7 @@ private fun configureMapUiAndListeners(
     map: MapLibreMap,
     onGesture: () -> Unit,
     onCameraIdle: () -> Unit,
+    onCameraMove: () -> Unit = {},
     onClick: (Double, Double) -> Unit,
     onLongClick: (Double, Double) -> Unit
 ) {
@@ -1018,9 +1090,17 @@ private fun configureMapUiAndListeners(
         isZoomGesturesEnabled = true
         isQuickZoomGesturesEnabled = true
     }
+    var lastMoveReportMs = 0L
     map.addOnCameraMoveStartedListener { reason ->
         if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
             onGesture()
+        }
+    }
+    map.addOnCameraMoveListener {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastMoveReportMs >= 45L) {
+            lastMoveReportMs = now
+            onCameraMove()
         }
     }
     map.addOnCameraIdleListener {
@@ -1404,6 +1484,33 @@ private fun setupStyleLayers(style: Style, accentColorInt: Int, isLightStyle: Bo
             )
         )
     }
+    if (style.getSource(SOURCE_EDIT_CUT_PREVIEW) == null) {
+        style.addSource(GeoJsonSource(SOURCE_EDIT_CUT_PREVIEW))
+    }
+    if (style.getLayer(LAYER_EDIT_CUT_PREVIEW) == null) {
+        style.addLayer(
+            LineLayer(LAYER_EDIT_CUT_PREVIEW, SOURCE_EDIT_CUT_PREVIEW).withProperties(
+                lineWidth(7.5f),
+                lineColor(Color.parseColor("#EF4444")),
+                lineOpacity(0.95f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+    if (style.getSource(SOURCE_EDIT_SELECTED) == null) {
+        style.addSource(GeoJsonSource(SOURCE_EDIT_SELECTED))
+    }
+    if (style.getLayer(LAYER_EDIT_SELECTED) == null) {
+        style.addLayer(
+            CircleLayer(LAYER_EDIT_SELECTED, SOURCE_EDIT_SELECTED).withProperties(
+                circleRadius(9f),
+                circleColor(Color.parseColor("#38BDF8")),
+                circleStrokeColor(Color.WHITE),
+                circleStrokeWidth(2.5f)
+            )
+        )
+    }
 
     // 3. Crisp procedural 3D rider marker + headlight & brake glow
     style.addImage(IMAGE_RIDER_CONE, RiderMarkerBitmaps.createHeadlightBeamBitmap())
@@ -1616,6 +1723,10 @@ private const val SOURCE_EDIT_VERTICES = "volt-edit-vertices-source"
 private const val LAYER_EDIT_VERTICES = "volt-edit-vertices-layer"
 private const val SOURCE_EDIT_ADDED = "volt-edit-added-source"
 private const val LAYER_EDIT_ADDED = "volt-edit-added-layer"
+private const val SOURCE_EDIT_CUT_PREVIEW = "volt-edit-cut-preview-source"
+private const val LAYER_EDIT_CUT_PREVIEW = "volt-edit-cut-preview-layer"
+private const val SOURCE_EDIT_SELECTED = "volt-edit-selected-source"
+private const val LAYER_EDIT_SELECTED = "volt-edit-selected-layer"
 
 private const val SOURCE_MUSIC_PINS = "volt-music-pins-source"
 private const val LAYER_MUSIC_PINS = "volt-music-pins"
